@@ -17,14 +17,13 @@ struct ContentView: View {
                 }
                 .tag(1)
 
-            TournamentsView()
+            TournamentView(selectedTab: $selectedTab)
                 .tabItem {
                     Label("Play", systemImage: "gamecontroller")
                 }
                 .tag(2)
 
-            // Tab 4: Inbox (Marwa's Live Chat)
-            MessagesView()
+            Text("Inbox & Messages (Marwa)")
                 .tabItem {
                     Label("Inbox", systemImage: "bubble.left")
                 }
