@@ -1,3 +1,4 @@
+
 import SwiftUI
 
 struct DiscoverView: View {
@@ -468,4 +469,5 @@ struct DiscoverView: View {
 #Preview {
     DiscoverView()
 }
+
 
