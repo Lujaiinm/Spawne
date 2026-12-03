@@ -27,7 +27,7 @@ struct ContentView: View {
                 .tag(2)
 
             // Tab 4: Inbox (Marwa's Live Chat)
-            Text("Inbox & Messages (Marwa)")
+            MessagesView()
                 .tabItem {
                     Label("Inbox", systemImage: "bubble.left")
                 }
