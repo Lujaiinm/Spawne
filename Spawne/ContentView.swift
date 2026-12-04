@@ -11,19 +11,20 @@ struct ContentView: View {
                 }
                 .tag(0)
 
-            Text("Social & Friends (Aesha / Yara)")
+            FriendsListView()
                 .tabItem {
                     Label("Social", systemImage: "person.2")
                 }
                 .tag(1)
 
-            TournamentView(selectedTab: $selectedTab)
+            // Uses PlayHubView (which links to MajlisLobbyView) or swap in TournamentView(selectedTab: $selectedTab)
+            PlayHubView()
                 .tabItem {
                     Label("Play", systemImage: "gamecontroller")
                 }
                 .tag(2)
 
-            Text("Inbox & Messages (Marwa)")
+            MessagesView()
                 .tabItem {
                     Label("Inbox", systemImage: "bubble.left")
                 }
