@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct DailyPulseView: View {
     @State private var checkedIn = false
@@ -17,7 +18,7 @@ struct DailyPulseView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Label("CURRENT STREAK", systemImage: "flame.fill")
                     .font(.caption.bold())
-                    .foregroundStyle(GamificationStyle.mint)
+                    .foregroundStyle(GamificationStyle.statusAccent)
 
                 Text(checkedIn ? "4 days" : "3 days")
                     .font(.largeTitle.bold())
@@ -56,7 +57,7 @@ struct DailyPulseView: View {
                             systemImage: complete ? "checkmark.circle.fill" : "circle"
                         )
                         .font(.subheadline)
-                        .foregroundStyle(complete ? GamificationStyle.mint : Color.secondary)
+                        .foregroundStyle(complete ? GamificationStyle.statusAccent : Color.secondary)
                     }
                     .padding(.vertical, 6)
                     .accessibilityElement(children: .combine)
@@ -69,10 +70,26 @@ struct DailyPulseView: View {
 
 // Shared styling for the three gamification views.
 enum GamificationStyle {
-    static let background = Color(red: 14.0 / 255, green: 14.0 / 255, blue: 20.0 / 255)
-    static let card = Color(red: 26.0 / 255, green: 28.0 / 255, blue: 40.0 / 255)
-    static let violet = Color(red: 108.0 / 255, green: 43.0 / 255, blue: 217.0 / 255)
-    static let mint = Color(red: 0, green: 245.0 / 255, blue: 212.0 / 255)
+    static let background = adaptive(light: 0xF4F2FA, dark: 0x0E0E14)
+    static let card = adaptive(light: 0xFFFFFF, dark: 0x1A1C28)
+    static let statusAccent = adaptive(light: 0x006B5C, dark: 0x00F5D4)
+    static let violet = Color(uiColor: color(0x6C2BD9))
+    static let mint = Color(uiColor: color(0x00F5D4))
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            color(traits.userInterfaceStyle == .dark ? dark : light)
+        })
+    }
+
+    private static func color(_ hex: UInt32) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: 1
+        )
+    }
 }
 
 struct GamificationPage<Content: View>: View {
@@ -97,9 +114,7 @@ struct GamificationPage<Content: View>: View {
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
         }
-        .foregroundStyle(.white)
         .background(GamificationStyle.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -111,6 +126,12 @@ extension View {
     }
 }
 
-#Preview {
+#Preview("Light") {
     DailyPulseView()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Dark") {
+    DailyPulseView()
+        .preferredColorScheme(.dark)
 }

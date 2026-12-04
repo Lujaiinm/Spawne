@@ -46,7 +46,7 @@ struct AchievementsView: View {
         GamificationPage(title: "Achievements", subtitle: "See what you've earned and what's within reach.") {
             Text("\(achievements.filter { $0.isUnlocked }.count) of \(achievements.count) unlocked")
                 .font(.headline)
-                .foregroundStyle(GamificationStyle.mint)
+                .foregroundStyle(GamificationStyle.statusAccent)
 
             Picker("Achievement filter", selection: $filter) {
                 ForEach(Filter.allCases, id: \.self) { option in
@@ -54,7 +54,7 @@ struct AchievementsView: View {
                 }
             }
             .pickerStyle(.menu)
-            .tint(GamificationStyle.mint)
+            .tint(GamificationStyle.statusAccent)
             .frame(minHeight: 44, alignment: .leading)
 
             ForEach(visibleAchievements) { achievement in
@@ -70,13 +70,13 @@ struct AchievementsView: View {
                     if achievement.isUnlocked {
                         Label("Unlocked", systemImage: "checkmark.circle.fill")
                             .font(.subheadline.bold())
-                            .foregroundStyle(GamificationStyle.mint)
+                            .foregroundStyle(GamificationStyle.statusAccent)
                     } else {
                         ProgressView(value: Double(achievement.progress), total: Double(achievement.goal)) {
                             Text("\(achievement.progress) of \(achievement.goal) complete")
                                 .font(.subheadline)
                         }
-                        .tint(GamificationStyle.mint)
+                        .tint(GamificationStyle.statusAccent)
                         .accessibilityLabel("Achievement progress")
                         .accessibilityValue("\(achievement.progress) of \(achievement.goal) complete")
                     }
@@ -87,6 +87,12 @@ struct AchievementsView: View {
     }
 }
 
-#Preview {
+#Preview("Light") {
     AchievementsView()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Dark") {
+    AchievementsView()
+        .preferredColorScheme(.dark)
 }
