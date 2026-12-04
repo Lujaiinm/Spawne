@@ -1,208 +1,235 @@
 import SwiftUI
 
-private struct TournamentItem: Identifiable {
-    let id = UUID()
-    let title: String
-    let game: String
-    let schedule: String
-    let prize: String
-    let status: String
-    let checkedIn: Bool
-}
-
-struct TournamentsView: View {
-    @State private var selectedFilter = "All"
-    @State private var selectedDay = "Sat"
-    @State private var joinedFeatured = false
-
-    private let filters = ["All", "Joined", "Upcoming", "Results"]
-    private let days = [
-        ("Mon", "1"), ("Tue", "2"), ("Wed", "1"),
-        ("Thu", "2"), ("Fri", "5"), ("Sat", "6"), ("Sun", "3")
-    ]
-    private let myTournaments = [
-        TournamentItem(title: "CoD Ranked Rush", game: "Call of Duty", schedule: "Sat 8:00 PM", prize: "$250", status: "Checked In", checkedIn: true),
-        TournamentItem(title: "Apex Weekend Scrim", game: "Apex Legends", schedule: "Sun 5:00 PM", prize: "$150", status: "Registered", checkedIn: false)
-    ]
+struct TournamentView: View {
+    @Binding var selectedTab: Int
+    @State private var isRegistered = false
+    @State private var showBracket = false
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color(red: 0.055, green: 0.055, blue: 0.078).ignoresSafeArea()
+        ZStack {
+            PTBackground()
+            VStack(spacing: 0) {
+                PTHeader(caption: "Weekly tournament", title: "Gulf Clash") { selectedTab = 0 }
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        // Filter Pills
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(filters, id: \.self) { filter in
-                                    Button {
-                                        selectedFilter = filter
-                                    } label: {
-                                        Text(filter)
-                                            .font(.caption.bold())
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .background(
-                                                selectedFilter == filter
-                                                ? Color(red: 0.42, green: 0.17, blue: 0.85)
-                                                : Color(red: 0.10, green: 0.11, blue: 0.16)
-                                            )
-                                            .foregroundColor(.white)
-                                            .cornerRadius(20)
-                                    }
-                                }
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        hero
+                        statTiles
+                        if isRegistered { registeredCard } else {
+                            PTPrimaryButton(title: "Register your team") {
+                                withAnimation(.easeInOut(duration: 0.25)) { isRegistered = true }
                             }
                         }
-
-                        // Featured Tournament Card
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Label("FEATURED", systemImage: "trophy.fill")
-                                    .font(.caption2.bold())
-                                    .foregroundColor(Color(red: 0.0, green: 0.96, blue: 0.83))
-                                Spacer()
-                                Text("Sat 8:00 PM")
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
-                                    .background(Color.black.opacity(0.35))
-                                    .cornerRadius(8)
-                            }
-
-                            Text("Spawne Weekly Championship")
-                                .font(.title3.bold())
-                                .foregroundColor(.white)
-
-                            HStack(spacing: 8) {
-                                tagBadge("Warzone")
-                                tagBadge("Squads")
-                                tagBadge("64 Teams")
-                            }
-
-                            Divider().background(Color.white.opacity(0.15))
-
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("$500")
-                                        .font(.headline.bold())
-                                        .foregroundColor(Color(red: 0.0, green: 0.96, blue: 0.83))
-                                    Text("Prize Pool")
-                                        .font(.caption2)
-                                        .foregroundColor(.gray)
-                                }
-                                Spacer()
-                                Button {
-                                    joinedFeatured.toggle()
-                                } label: {
-                                    Text(joinedFeatured ? "Joined ✓" : "Join Now")
-                                        .font(.subheadline.bold())
-                                        .padding(.horizontal, 16)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            joinedFeatured
-                                            ? Color(red: 0.0, green: 0.96, blue: 0.83)
-                                            : Color(red: 0.42, green: 0.17, blue: 0.85)
-                                        )
-                                        .foregroundColor(joinedFeatured ? .black : .white)
-                                        .cornerRadius(12)
-                                }
-                            }
-                        }
-                        .padding()
-                        .background(Color(red: 0.10, green: 0.11, blue: 0.16))
-                        .cornerRadius(16)
-
-                        // Events Per Day Strip
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Events This Week")
-                                .font(.headline)
-                                .foregroundColor(.white)
-
-                            HStack(spacing: 6) {
-                                ForEach(days, id: \.0) { day, count in
-                                    Button {
-                                        selectedDay = day
-                                    } label: {
-                                        VStack(spacing: 4) {
-                                            Text(day)
-                                                .font(.caption2)
-                                                .foregroundColor(selectedDay == day ? .black : .gray)
-                                            Text(count)
-                                                .font(.subheadline.bold())
-                                                .foregroundColor(selectedDay == day ? .black : .white)
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            selectedDay == day
-                                            ? Color(red: 0.0, green: 0.96, blue: 0.83)
-                                            : Color(red: 0.10, green: 0.11, blue: 0.16)
-                                        )
-                                        .cornerRadius(10)
-                                    }
-                                }
-                            }
-                        }
-
-                        // My Tournaments List
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("My Tournaments")
-                                .font(.headline)
-                                .foregroundColor(.white)
-
-                            ForEach(myTournaments) { item in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title)
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(.white)
-                                        Text("\(item.game) • \(item.schedule) • \(item.prize)")
-                                            .font(.caption)
-                                            .foregroundColor(.gray)
-                                    }
-                                    Spacer()
-                                    Text(item.status)
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            item.checkedIn
-                                            ? Color(red: 0.0, green: 0.96, blue: 0.83).opacity(0.2)
-                                            : Color.white.opacity(0.1)
-                                        )
-                                        .foregroundColor(
-                                            item.checkedIn
-                                            ? Color(red: 0.0, green: 0.96, blue: 0.83)
-                                            : .white
-                                        )
-                                        .cornerRadius(8)
-                                }
-                                .padding()
-                                .background(Color(red: 0.10, green: 0.11, blue: 0.16))
-                                .cornerRadius(12)
-                            }
-                        }
+                        howItWorks
                     }
-                    .padding()
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 40)
                 }
             }
-            .navigationTitle("Tournaments")
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    // MARK: Hero
+    // Add your hero photo to Assets.xcassets with the name "gulfclash_hero".
+    // Until then a purple gradient is shown.
+    private var hero: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.clear.overlay(heroBackground)
+            LinearGradient(colors: [.clear, Color.black.opacity(0.75)],
+                           startPoint: .center, endPoint: .bottom)
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Circle().fill(PT.accent).frame(width: 6, height: 6)
+                    Text("REGISTRATION OPEN")
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundColor(PT.accent)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.black.opacity(0.35)))
+                .overlay(Capsule().stroke(PT.accent.opacity(0.4), lineWidth: 1))
+
+                Spacer()
+
+                Text("Gulf Clash\nChampionship")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineSpacing(-2)
+                Text("5v5 · Single elimination · MENA servers")
+                    .font(.system(size: 14))
+                    .foregroundColor(.white.opacity(0.75))
+                    .padding(.top, 8)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 274)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(PT.stroke, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var heroBackground: some View {
+        if UIImage(named: "gulfclash_hero") != nil {
+            Image("gulfclash_hero").resizable().scaledToFill()
+        } else {
+            LinearGradient(
+                colors: [Color(red: 0.30, green: 0.12, blue: 0.62),
+                         Color(red: 0.10, green: 0.05, blue: 0.25)],
+                startPoint: .topTrailing, endPoint: .bottomLeading)
         }
     }
 
-    private func tagBadge(_ label: String) -> some View {
-        Text(label)
-            .font(.caption2)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.08))
-            .foregroundColor(.white)
-            .cornerRadius(8)
+    // MARK: Stat tiles
+    private var statTiles: some View {
+        HStack(spacing: 10) {
+            statTile("trophy", "Prize pool", "8,000 SP")
+            statTile("person.2", "Teams", "128 / 160")
+            statTile("clock", "Starts", "Fri · 8 PM")
+        }
+    }
+
+    private func statTile(_ icon: String, _ caption: String, _ value: String) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundColor(PT.accent)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(caption).font(.system(size: 9)).foregroundColor(PT.textSecondary)
+                Text(value)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 66)
+        .ptCard(radius: 16)
+    }
+
+    // MARK: Registered card
+    private var registeredCard: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(PT.accent))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Team registered").font(.system(size: 14, weight: .bold)).foregroundColor(.white)
+                    Text("Complete your roster and check in before Friday.")
+                        .font(.system(size: 10)).foregroundColor(PT.textSecondary)
+                }
+                Spacer()
+            }
+
+            Rectangle().fill(PT.stroke).frame(height: 1)
+
+            actionRow("person.2", "Complete roster", "4/5 players", enabled: true)
+            actionRow("checkmark.shield", "Team check-in", "Complete roster first", enabled: false)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showBracket.toggle() }
+            } label: {
+                actionRow("arrow.triangle.branch", "View bracket", "Round of 128",
+                          enabled: true, chevron: showBracket ? "chevron.up" : "chevron.down")
+            }
+            .buttonStyle(.plain)
+
+            if showBracket {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(["Round of 128", "Round of 64", "Round of 32", "Round of 16",
+                             "Quarter-finals", "Semi-finals", "Grand final"], id: \.self) { round in
+                        Text(round).font(.system(size: 11)).foregroundColor(PT.textSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+            }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    isRegistered = false
+                    showBracket = false
+                }
+            } label: {
+                Text("Cancel registration")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(PT.danger)
+            }
+            .padding(.bottom, 2)
+        }
+        .padding(16)
+        .ptCard(radius: 24, stroke: PT.accent.opacity(0.55), lineWidth: 1.5)
+    }
+
+    private func actionRow(_ icon: String, _ title: String, _ subtitle: String,
+                           enabled: Bool, chevron: String? = nil) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16))
+                .foregroundColor(.white.opacity(0.8))
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                Text(subtitle).font(.system(size: 10)).foregroundColor(PT.textSecondary)
+            }
+            Spacer()
+            if let chevron {
+                Image(systemName: chevron)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(PT.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 56)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
+        .opacity(enabled ? 1 : 0.4)
+    }
+
+    // MARK: How it works
+    private var howItWorks: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("How it works")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.top, 10)
+
+            stepRow("01", "Create your roster", "Invite 4 teammates and one substitute.")
+            stepRow("02", "Check in", "Confirm your team 30 minutes before start.")
+            stepRow("03", "Climb the bracket", "Win each round to reach the grand final.")
+        }
+    }
+
+    private func stepRow(_ number: String, _ title: String, _ subtitle: String) -> some View {
+        HStack(spacing: 14) {
+            Text(number)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(Color(red: 0.62, green: 0.58, blue: 0.98))
+                .frame(width: 36, height: 36)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(red: 0.55, green: 0.50, blue: 0.98).opacity(0.16)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                Text(subtitle).font(.system(size: 11)).foregroundColor(PT.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 62)
+        .ptCard(radius: 18)
     }
 }
 
 #Preview {
-    TournamentsView()
-        .preferredColorScheme(.dark)
+    TournamentView(selectedTab: .constant(2))
 }
