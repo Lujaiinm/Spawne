@@ -32,7 +32,7 @@ struct CollectionsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("\(items.filter { $0.unlockHint == nil }.count) of \(items.count) collected")
                     .font(.headline)
-                    .foregroundStyle(GamificationStyle.mint)
+                    .foregroundStyle(GamificationStyle.statusAccent)
                 Text("Featured reward: \(featuredItem)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -58,7 +58,7 @@ struct CollectionsView: View {
                     } else if featuredItem == item.name {
                         Label("Featured", systemImage: "star.fill")
                             .font(.subheadline.bold())
-                            .foregroundStyle(GamificationStyle.mint)
+                            .foregroundStyle(GamificationStyle.statusAccent)
                     } else {
                         Button {
                             featuredItem = item.name
@@ -80,6 +80,12 @@ struct CollectionsView: View {
     }
 }
 
-#Preview {
+#Preview("Light") {
     CollectionsView()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Dark") {
+    CollectionsView()
+        .preferredColorScheme(.dark)
 }
