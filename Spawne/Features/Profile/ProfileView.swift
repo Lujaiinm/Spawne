@@ -106,11 +106,30 @@ struct ProfileView: View {
 
     private var statsRow: some View {
         HStack(spacing: 0) {
-            statCell("3", "Friends")
+            NavigationLink {
+                FriendsListView()
+            } label: {
+                statCell("3", "Friends")
+            }
+            .buttonStyle(.plain)
+
             Rectangle().fill(PT.stroke).frame(width: 1)
-            statCell("5", "Followers")
+
+            NavigationLink {
+                FriendsListView()
+            } label: {
+                statCell("5", "Followers")
+            }
+            .buttonStyle(.plain)
+
             Rectangle().fill(PT.stroke).frame(width: 1)
-            statCell("3", "Following")
+
+            NavigationLink {
+                FriendsListView()
+            } label: {
+                statCell("3", "Following")
+            }
+            .buttonStyle(.plain)
         }
         .frame(height: 58)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.03)))
@@ -133,15 +152,31 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             VStack(spacing: 0) {
-                overviewRow("books.vertical", Color(red: 0.55, green: 0.50, blue: 0.98),
-                            "Game library", "4 connected games")
+                NavigationLink {
+                    DiscoverView()
+                } label: {
+                    overviewRow("books.vertical", Color(red: 0.55, green: 0.50, blue: 0.98),
+                                "Game library", "4 connected games")
+                }
+                .buttonStyle(.plain)
+
                 divider
-                overviewRow("gift", Color(red: 0.98, green: 0.68, blue: 0.35),
-                            "Rewards & collections", "2 unclaimed items")
+
+                NavigationLink {
+                    CollectionsView()
+                } label: {
+                    overviewRow("gift", Color(red: 0.98, green: 0.68, blue: 0.35),
+                                "Rewards & collections", "2 unclaimed items")
+                }
+                .buttonStyle(.plain)
+
                 divider
+
                 overviewRow("checkmark.shield", Color(red: 0.55, green: 0.75, blue: 0.95),
                             "Screen-Time Guardian", "4h 12m this week")
+
                 divider
+
                 overviewRow("gearshape", Color(red: 0.30, green: 0.80, blue: 0.90),
                             "Host & Admin tools", "Tournaments, announcements, and moderation")
             }
@@ -177,27 +212,37 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             HStack(spacing: 12) {
-                Text("RL")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 54, height: 66)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(LinearGradient(
-                                colors: [Color(red: 0.16, green: 0.32, blue: 0.85),
-                                         Color(red: 0.11, green: 0.20, blue: 0.58)],
-                                startPoint: .top, endPoint: .bottom))
-                    )
+                NavigationLink {
+                    DiscoverView()
+                } label: {
+                    Text("RL")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 54, height: 66)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(LinearGradient(
+                                    colors: [Color(red: 0.16, green: 0.32, blue: 0.85),
+                                             Color(red: 0.11, green: 0.20, blue: 0.58)],
+                                    startPoint: .top, endPoint: .bottom))
+                        )
+                }
+                .buttonStyle(.plain)
 
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundColor(.white.opacity(0.8))
-                    .frame(width: 54, height: 66)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.25),
-                                          style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    )
+                NavigationLink {
+                    DiscoverView()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .regular))
+                        .foregroundColor(.white.opacity(0.8))
+                        .frame(width: 54, height: 66)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.25),
+                                              style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                        )
+                }
+                .buttonStyle(.plain)
             }
         }
     }
