@@ -8,282 +8,385 @@
 import SwiftUI
 
 struct PlayHubView: View {
+    enum Destination {
+        case gameLibrary, dailyDrop, rewards, bracket
+    }
 
-    @State private var search = ""
-    @State private var selectedFilter = "All"
+    private let onOpen: ((Destination) -> Void)?
 
-    private let background = Color(red: 0.06, green: 0.06, blue: 0.09)
-    private let card = Color(red: 0.09, green: 0.11, blue: 0.15)
-    private let purple = Color(red: 0.42, green: 0.17, blue: 0.85)
-    private let turquoise = Color(red: 0, green: 0.90, blue: 0.82)
+    init(onOpen: ((Destination) -> Void)? = nil) {
+        self.onOpen = onOpen
+    }
 
-    struct Lobby: Identifiable {
-        let id = UUID()
-        let title: String
+    private struct Lobby: Identifiable {
+        let name: String
         let game: String
         let category: String
-        let host: String
-        let players: Int
+        let region: String
+        let members: Int
         let capacity: Int
-        let icon: String
+
+        var id: String { name }
     }
 
     private let lobbies = [
-        Lobby(title: "Ranked Grind",
-              game: "Valorant",
-              category: "Competitive",
-              host: "Zayed",
-              players: 3, capacity: 5,
-              icon: "scope"),
-
-        Lobby(title: "Late Night Squad",
-              game: "Warzone",
-              category: "Casual",
-              host: "Maya",
-              players: 2, capacity: 4,
-              icon: "gamecontroller.fill"),
-
-        Lobby(title: "Weekend Rush",
-              game: "Rocket League",
-              category: "Competitive",
-              host: "Omar",
-              players: 4, capacity: 6,
-              icon: "car.fill"),
-
-        Lobby(title: "Chill & Play",
-              game: "Minecraft",
-              category: "Casual",
-              host: "Sara",
-              players: 3, capacity: 8,
-              icon: "cube.fill")
+        Lobby(name: "Squad Zero", game: "Valorant", category: "Competitive", region: "MENA", members: 4, capacity: 5),
+        Lobby(name: "Late Night Queue", game: "Valorant", category: "Casual", region: "EU Central", members: 3, capacity: 5),
+        Lobby(name: "Ranked Duos", game: "Rocket League", category: "Competitive", region: "MENA", members: 1, capacity: 2),
+        Lobby(name: "Weekend Stack", game: "Overwatch 2", category: "Casual", region: "MENA", members: 3, capacity: 5)
     ]
 
-    @State private var joinedLobbies: Set<UUID> = []
+    @State private var showingLobbies = false
+    @State private var search = ""
+    @State private var category = "All"
+    @State private var selectedLobby: Lobby?
+    @State private var joinedLobbyID: String?
+    @State private var isReady = false
+    @State private var voiceMuted = false
+    @State private var feedback: String?
+
+    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
+    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
+    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+    private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 
     private var filteredLobbies: [Lobby] {
-        lobbies.filter { lobby in
-            let matchesSearch = search.isEmpty ||
-                lobby.title.localizedCaseInsensitiveContains(search) ||
-                lobby.game.localizedCaseInsensitiveContains(search)
-
-            let matchesFilter = selectedFilter == "All" ||
-                lobby.category == selectedFilter
-
-            return matchesSearch && matchesFilter
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lobbies.filter { lobby in
+            (category == "All" || lobby.category == category) &&
+            (query.isEmpty || "\(lobby.name) \(lobby.game) \(lobby.region)"
+                .localizedCaseInsensitiveContains(query))
         }
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                background.ignoresSafeArea()
-
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 20) {
-
-                        Text("Play Hub")
-                            .font(.largeTitle.bold())
-
-                        Text("Find your squad. Make your next move.")
-                            .font(.subheadline)
-                            .foregroundStyle(.gray)
-
-                        majlisCard
-
-                        searchBar
-
-                        filterBar
-
-                        HStack {
-                            Text("Active Lobbies")
-                                .font(.headline)
-
-                            Spacer()
-
-                            Text("\(filteredLobbies.count) Available")
-                                .font(.caption)
-                                .foregroundStyle(turquoise)
-                        }
-
-                        if filteredLobbies.isEmpty {
-                            Text("No lobbies found")
-                                .foregroundStyle(.gray)
-                                .frame(maxWidth: .infinity)
-                                .padding(25)
-                        }
-
-                        ForEach(filteredLobbies) { lobby in
-                            lobbyCard(lobby)
-                        }
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-        }
-        .preferredColorScheme(.dark)
-        .tint(purple)
-    }
-
-    private var majlisCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-
-            HStack {
-                Image(systemName: "person.3.fill")
-
-                Text("SOCIAL LOUNGE")
-                    .font(.caption.bold())
-            }
-            .foregroundStyle(turquoise)
-
-            Text("The Majlis")
-                .font(.title2.bold())
-
-            Text("Hang out, meet friends and get your squad together.")
-                .font(.subheadline)
-                .foregroundStyle(.gray)
+        page {
+            hero
 
             NavigationLink {
                 MajlisLobbyView()
             } label: {
                 HStack {
-                    Text("Enter Majlis")
-                        .fontWeight(.semibold)
-
+                    Image(systemName: "person.2").foregroundStyle(.purple)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Enter the Gaming Majlis").font(.subheadline.bold())
+                        Text("8 friends talking now · Arabic + English")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                     Spacer()
-
-                    Image(systemName: "arrow.right")
+                    Text("LIVE").font(.caption2.bold()).foregroundStyle(.purple)
                 }
-                .foregroundStyle(.white)
                 .padding(14)
-                .background(purple)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .background(.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
             }
-        }
-        .padding(18)
-        .background(card)
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-    }
+            .buttonStyle(.plain)
 
-    private var searchBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.gray)
-
-            TextField("Search games or lobbies", text: $search)
-                .autocorrectionDisabled()
-
-            if !search.isEmpty {
-                Button {
-                    search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.gray)
+            LazyVGrid(columns: columns, spacing: 10) {
+                tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
+                    open(.gameLibrary, title: "Game library")
+                }
+                tile("Find a lobby", "26 open near you", icon: "person.2", color: .cyan) {
+                    selectedLobby = nil
+                    showingLobbies = true
+                }
+                tile("Daily drop", "7 day streak", icon: "bolt", color: accent) {
+                    open(.dailyDrop, title: "Daily drop")
+                }
+                tile("Rewards", "2 items ready", icon: "gift", color: .orange) {
+                    open(.rewards, title: "Rewards")
                 }
             }
-        }
-        .padding(15)
-        .background(card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-
-    private var filterBar: some View {
-        HStack(spacing: 8) {
-            ForEach(["All", "Casual", "Competitive"],
-                    id: \.self) { filter in
-
-                Button {
-                    selectedFilter = filter
-                } label: {
-                    Text(filter)
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(
-                            selectedFilter == filter ? purple : card
-                        )
-                        .clipShape(Capsule())
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-    }
-
-    private func lobbyCard(_ lobby: Lobby) -> some View {
-
-        let joined = joinedLobbies.contains(lobby.id)
-
-        return VStack(alignment: .leading, spacing: 14) {
-
-            HStack(spacing: 12) {
-                Image(systemName: lobby.icon)
-                    .font(.title2)
-                    .foregroundStyle(turquoise)
-                    .frame(width: 50, height: 50)
-                    .background(turquoise.opacity(0.10))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(lobby.title)
-                        .font(.headline)
-
-                    Text(lobby.game)
-                        .font(.subheadline)
-                        .foregroundStyle(.gray)
-                }
-
-                Spacer()
-
-                Text(lobby.category)
-                    .font(.caption)
-                    .padding(8)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Capsule())
-            }
-
-            Divider()
 
             HStack {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label(
-                        "\(lobby.players + (joined ? 1 : 0))/\(lobby.capacity) Players",
-                        systemImage: "person.2.fill"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(turquoise)
+                Text("This week").font(.headline)
+                Spacer()
+                Button("View bracket ›") {
+                    open(.bracket, title: "Tournament bracket")
+                }
+                .font(.subheadline.bold())
+                .tint(accent)
+            }
 
-                    Text("Hosted by \(lobby.host)")
-                        .font(.caption)
-                        .foregroundStyle(.gray)
+            Button {
+                open(.bracket, title: "Gulf Clash Championship")
+            } label: {
+                line("Gulf Clash Championship", "Qualifiers · Fri, 8:00 PM",
+                     icon: "trophy", trailing: "REGISTERED", color: .orange)
+            }
+            .buttonStyle(.plain)
+
+            Text("Recently played").font(.headline).padding(.top, 8)
+            recent("Valorant", hours: "42h this month", color: .pink)
+            recent("Overwatch 2", hours: "18h this month", color: .orange)
+            recent("Fortnite", hours: "11h this month", color: .purple)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            heading("YOUR GAMING HUB", title: "Play")
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(background)
+        }
+        .navigationDestination(isPresented: $showingLobbies) {
+            page {
+                HStack(spacing: 12) {
+                    Button {
+                        if selectedLobby != nil {
+                            selectedLobby = nil
+                        } else {
+                            showingLobbies = false
+                        }
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .frame(width: 42, height: 42)
+                            .background(card, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+
+                    heading(
+                        selectedLobby.map { "\($0.name) · \($0.game)".uppercased() } ?? "PLAY HUB",
+                        title: "Find a lobby"
+                    )
                 }
 
-                Spacer()
-
-                Button {
-                    if joined {
-                        joinedLobbies.remove(lobby.id)
-                    } else {
-                        joinedLobbies.insert(lobby.id)
-                    }
-                } label: {
-                    Text(joined ? "Leave" : "Join Lobby")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(joined ? turquoise : .white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                        .background(
-                            joined ? turquoise.opacity(0.15) : purple
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                if let selectedLobby {
+                    lobbyDetail(selectedLobby)
+                } else {
+                    lobbyList
                 }
             }
         }
-        .padding(16)
-        .background(card)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .alert("Play Hub", isPresented: Binding(
+            get: { feedback != nil },
+            set: { if !$0 { feedback = nil } }
+        )) {
+            Button("OK", role: .cancel) { feedback = nil }
+        } message: {
+            Text(feedback ?? "")
+        }
     }
-}
 
-#Preview {
-    PlayHubView()
+    private var hero: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("●  3 FRIENDS PLAYING")
+                .font(.caption2.bold()).tracking(1)
+                .foregroundStyle(accent)
+            Text("Ready up?").font(.largeTitle.bold())
+            Text("Your Valorant squad has one open slot.")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.84))
+            Button("Join squad ›") {
+                selectedLobby = lobbies.first
+                showingLobbies = true
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 265, alignment: .bottomLeading)
+        .background {
+            GeometryReader { area in
+                ZStack {
+                    LinearGradient(colors: [.purple.opacity(0.55), card],
+                                   startPoint: .topTrailing, endPoint: .bottomLeading)
+                    AsyncImage(url: setupPhoto) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.clear
+                    }
+                    .frame(width: area.size.width, height: area.size.height)
+                    LinearGradient(colors: [.clear, .black.opacity(0.88)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var lobbyList: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search lobbies or games", text: $search)
+                    .textInputAutocapitalization(.never)
+            }
+            .padding(13)
+            .background(card, in: RoundedRectangle(cornerRadius: 14))
+
+            Picker("Lobby category", selection: $category) {
+                ForEach(["All", "Competitive", "Casual"], id: \.self) { option in
+                    Text(option).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if filteredLobbies.isEmpty {
+                Text("No matching lobbies.").foregroundStyle(.secondary)
+            }
+
+            ForEach(filteredLobbies) { lobby in
+                Button {
+                    selectedLobby = lobby
+                } label: {
+                    line(
+                        lobby.name,
+                        "\(lobby.game) · \(lobby.category) · \(lobby.region)",
+                        icon: "person.2",
+                        trailing: joinedLobbyID == lobby.id ? "JOINED" : "\(lobby.members)/\(lobby.capacity)",
+                        color: .cyan
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func lobbyDetail(_ lobby: Lobby) -> some View {
+        let joined = joinedLobbyID == lobby.id
+        let squad = lobby.name == "Squad Zero"
+            ? [("Nova", "Party leader"), ("Zayed", "Ready"), ("Maya", "Ready"), ("Omar", "Choosing agent")]
+            : (0..<lobby.members).map { index in
+                ("Player \(index + 1)", index == 0 ? "Party leader" : "Ready")
+            }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if joined {
+                Button {
+                    voiceMuted.toggle()
+                } label: {
+                    line(
+                        voiceMuted ? "Voice muted" : "Voice connected",
+                        voiceMuted ? "Tap the microphone to unmute" : "Tap the microphone to mute",
+                        icon: voiceMuted ? "mic.slash" : "mic",
+                        trailing: voiceMuted ? "MUTED" : "LIVE",
+                        color: .green
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text("Team · \(lobby.members + (joined ? 1 : 0))/\(lobby.capacity)")
+                .font(.headline).padding(.top, 8)
+
+            ForEach(squad.indices, id: \.self) { index in
+                line(squad[index].0, squad[index].1, icon: "person.crop.circle",
+                     trailing: squad[index].1 == "Choosing agent" ? "◷" : "≋", color: accent)
+            }
+
+            if joined {
+                line("You", isReady ? "Ready" : "In lobby",
+                     icon: "person.crop.circle", trailing: "", color: accent)
+            }
+
+            ForEach(0..<max(0, lobby.capacity - lobby.members - (joined ? 1 : 0)), id: \.self) { _ in
+                line("Open slot", "Available to join", icon: "plus", trailing: "", color: .gray)
+            }
+
+            Text("\(lobby.category)  ·  \(lobby.region)")
+                .font(.footnote).foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+
+            if joined {
+                Button(isReady ? "Cancel ready" : "Ready up") { isReady.toggle() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+
+                Button("Leave lobby", role: .destructive) {
+                    joinedLobbyID = nil
+                    isReady = false
+                    voiceMuted = false
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Button("Join lobby") {
+                    joinedLobbyID = lobby.id
+                    isReady = false
+                    voiceMuted = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+            }
+        }
+    }
+
+    private func tile(
+        _ title: String, _ detail: String, icon: String,
+        color: Color, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                Image(systemName: icon)
+                    .foregroundStyle(color)
+                    .frame(width: 40, height: 40)
+                    .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                Text(title).font(.subheadline.bold())
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(card, in: RoundedRectangle(cornerRadius: 17))
+            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.08)) }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func line(
+        _ title: String, _ detail: String, icon: String,
+        trailing: String, color: Color
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .foregroundStyle(color)
+                .frame(width: 37, height: 37)
+                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.bold())
+                Text(detail).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Text(trailing).font(.caption2.bold()).foregroundStyle(accent)
+        }
+        .padding(11)
+        .background(card, in: RoundedRectangle(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.08)) }
+    }
+
+    private func recent(_ name: String, hours: String, color: Color) -> some View {
+        Button {
+            open(.gameLibrary, title: "Game library")
+        } label: {
+            line(name, hours, icon: "gamecontroller", trailing: "›", color: color)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func heading(_ eyebrow: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(eyebrow).font(.caption2.bold()).tracking(1.5).foregroundStyle(.secondary)
+            Text(title).font(.title2.bold())
+        }
+    }
+
+    private func page<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14, content: content)
+                .padding(16)
+                .frame(maxWidth: 580)
+                .frame(maxWidth: .infinity)
+        }
+        .background(background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func open(_ destination: Destination, title: String) {
+        if let onOpen {
+            onOpen(destination)
+        } else {
+            feedback = "\(title) opens through the shared app navigation."
+        }
+    }
 }

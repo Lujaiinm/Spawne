@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var selectedTab = 4
+    @State private var activeDestination: PlayHubView.Destination?
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -21,8 +22,27 @@ struct ContentView: View {
             PlayHubView()
                 .tabItem {
                     Label("Play", systemImage: "gamecontroller")
+            NavigationStack {
+                PlayHubView { destination in
+                    activeDestination = destination
                 }
-                .tag(2)
+                .navigationDestination(item: $activeDestination) { destination in
+                    switch destination {
+                    case .gameLibrary:
+                        DiscoverView()
+                    case .dailyDrop:
+                        DailyDropView()
+                    case .rewards:
+                        RewardsView()
+                    case .bracket:
+                        TournamentView(selectedTab: $selectedTab)
+                    }
+                }
+            }
+            .tabItem {
+                Label("Play", systemImage: "gamecontroller")
+            }
+            .tag(2)
 
             MessagesView()
                 .tabItem {

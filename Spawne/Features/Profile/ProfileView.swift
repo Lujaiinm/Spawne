@@ -176,6 +176,13 @@ struct ProfileView: View {
                     "Rewards & collections",
                     "2 unclaimed items"
                 )
+                NavigationLink {
+                    RewardsView()
+                } label: {
+                    overviewRow("gift", Color(red: 0.98, green: 0.68, blue: 0.35),
+                                "Rewards & collections", "2 unclaimed items")
+                }
+                .buttonStyle(.plain)
 
                 divider
 

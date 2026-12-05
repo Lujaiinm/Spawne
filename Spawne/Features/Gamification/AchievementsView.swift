@@ -1,13 +1,11 @@
-//
-//  AchievementsView.swift
-//  Spawne
-//
-//  Created by Lujain Saleh on 29/11/2026.
-//
-
 import SwiftUI
 
+// Requires PrototypeTheme.swift and RewardsView.swift (for PTIconHeader).
+// No Achievements screen was in the prototype, so this reuses the same design language.
+
 struct AchievementsView: View {
+    @Environment(\.dismiss) private var dismiss
+
     private struct Achievement: Identifiable {
         let title: String
         let detail: String
@@ -34,7 +32,12 @@ struct AchievementsView: View {
         Achievement(title: "Game Night", detail: "Play five matches.", icon: "gamecontroller.fill", progress: 2, goal: 5)
     ]
 
-    private var visibleAchievements: [Achievement] {
+    private let gold = Color(red: 0.98, green: 0.78, blue: 0.35)
+    private let mint = Color(red: 0.40, green: 0.90, blue: 0.75)
+
+    private var unlockedCount: Int { achievements.filter { $0.isUnlocked }.count }
+
+    private var visible: [Achievement] {
         switch filter {
         case .all: return achievements
         case .unlocked: return achievements.filter { $0.isUnlocked }
@@ -43,56 +46,136 @@ struct AchievementsView: View {
     }
 
     var body: some View {
-        GamificationPage(title: "Achievements", subtitle: "See what you've earned and what's within reach.") {
-            Text("\(achievements.filter { $0.isUnlocked }.count) of \(achievements.count) unlocked")
-                .font(.headline)
-                .foregroundStyle(GamificationStyle.statusAccent)
+        ZStack {
+            PTBackground()
+            VStack(spacing: 0) {
+                PTIconHeader(icon: "trophy",
+                             tint: gold,
+                             caption: "Progress & badges",
+                             title: "Achievements") { dismiss() }
 
-            Picker("Achievement filter", selection: $filter) {
-                ForEach(Filter.allCases, id: \.self) { option in
-                    Text(option.rawValue).tag(option)
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        summaryCard
+                        filterPills
+                        VStack(spacing: 12) {
+                            ForEach(visible) { achievementCard($0) }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 120)   // clears the floating tab bar
                 }
             }
-            .pickerStyle(.menu)
-            .tint(GamificationStyle.statusAccent)
-            .frame(minHeight: 44, alignment: .leading)
+        }
+        .preferredColorScheme(.dark)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+    }
 
-            ForEach(visibleAchievements) { achievement in
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(achievement.title, systemImage: achievement.icon)
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
+    // MARK: Summary
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("UNLOCKED")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(1.4)
+                .foregroundColor(PT.textSecondary)
 
-                    Text(achievement.detail)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(unlockedCount)")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundColor(.white)
+                Text("of \(achievements.count)")
+                    .font(.system(size: 14))
+                    .foregroundColor(PT.textSecondary)
+            }
 
-                    if achievement.isUnlocked {
-                        Label("Unlocked", systemImage: "checkmark.circle.fill")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(GamificationStyle.statusAccent)
-                    } else {
-                        ProgressView(value: Double(achievement.progress), total: Double(achievement.goal)) {
-                            Text("\(achievement.progress) of \(achievement.goal) complete")
-                                .font(.subheadline)
-                        }
-                        .tint(GamificationStyle.statusAccent)
-                        .accessibilityLabel("Achievement progress")
-                        .accessibilityValue("\(achievement.progress) of \(achievement.goal) complete")
-                    }
+            progressBar(value: unlockedCount, goal: achievements.count, tint: gold)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.14, green: 0.10, blue: 0.28),
+                             Color(red: 0.08, green: 0.07, blue: 0.16)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+        )
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .stroke(PT.purple.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(unlockedCount) of \(achievements.count) achievements unlocked")
+    }
+
+    // MARK: Filter pills
+    private var filterPills: some View {
+        HStack(spacing: 8) {
+            ForEach(Filter.allCases, id: \.self) { option in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { filter = option }
+                } label: {
+                    Text(option.rawValue)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(Capsule().fill(filter == option ? PT.accent : PT.card))
+                        .overlay(Capsule().stroke(filter == option ? Color.clear : PT.stroke, lineWidth: 1))
                 }
-                .gamificationCard()
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(filter == option ? .isSelected : [])
             }
         }
     }
+
+    // MARK: Cards
+    private func achievementCard(_ a: Achievement) -> some View {
+        let tint = a.isUnlocked ? mint : Color(red: 0.55, green: 0.50, blue: 0.98)
+
+        return HStack(spacing: 14) {
+            PTIconTile(systemName: a.icon, tint: tint, size: 44)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(a.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                Text(a.detail)
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+
+                if a.isUnlocked {
+                    Label("Unlocked", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(mint)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        progressBar(value: a.progress, goal: a.goal, tint: tint)
+                        Text("\(a.progress) of \(a.goal) complete")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(PT.textSecondary)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .ptCard(radius: 18)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func progressBar(value: Int, goal: Int, tint: Color) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(tint)
+                    .frame(width: geo.size.width * CGFloat(value) / CGFloat(max(goal, 1)))
+            }
+        }
+        .frame(height: 6)
+    }
 }
 
-#Preview("Light") {
-    AchievementsView()
-        .preferredColorScheme(.light)
-}
-
-#Preview("Dark") {
-    AchievementsView()
-        .preferredColorScheme(.dark)
+#Preview {
+    NavigationStack { AchievementsView() }
 }

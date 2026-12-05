@@ -8,209 +8,228 @@
 import SwiftUI
 
 struct FriendsListView: View {
+    private let onJoin: ((String) -> Void)?
+    private let onMessage: ((String) -> Void)?
 
-    @State private var search = ""
-    @State private var selectedFilter = "All"
-
-    private let background = Color(red: 0.06, green: 0.06, blue: 0.09)
-    private let card = Color(red: 0.09, green: 0.11, blue: 0.15)
-    private let purple = Color(red: 0.42, green: 0.17, blue: 0.85)
-    private let turquoise = Color(red: 0, green: 0.90, blue: 0.82)
-
-    struct Friend: Identifiable {
-        let id = UUID()
-        let name: String
-        let username: String
-        let status: String
-        let game: String
+    init(
+        onJoin: ((String) -> Void)? = nil,
+        onMessage: ((String) -> Void)? = nil
+    ) {
+        self.onJoin = onJoin
+        self.onMessage = onMessage
     }
 
+    private enum Filter: String, CaseIterable {
+        case friends = "Friends"
+        case requests = "Requests"
+        case discover = "Discover"
+    }
+
+    private struct Player: Identifiable {
+        let name: String
+        let handle: String
+        let activity: String
+        var isPlaying = false
+
+        var id: String { handle }
+    }
+
+    @State private var search = ""
+    @State private var filter = Filter.friends
+    @State private var feedback: String?
+    @State private var sentRequests: Set<String> = []
+
     @State private var friends = [
-        Friend(name: "Zayed", username: "@zayed",
-               status: "Online", game: "Available"),
-        Friend(name: "Maya", username: "@maya",
-               status: "In-Game", game: "Valorant"),
-        Friend(name: "Sara", username: "@sara",
-               status: "Online", game: "Available"),
-        Friend(name: "Omar", username: "@omar",
-               status: "Away", game: "Away"),
-        Friend(name: "Noor", username: "@noor",
-               status: "Offline", game: "Offline")
+        Player(name: "Zayed", handle: "@zayed.exe", activity: "Valorant · Competitive", isPlaying: true),
+        Player(name: "Maya", handle: "@mayaplays", activity: "Overwatch 2 · Quick play", isPlaying: true),
+        Player(name: "Omar", handle: "@omarr", activity: "Online · 2m ago"),
+        Player(name: "Sara", handle: "@sara.gg", activity: "In menus"),
+        Player(name: "Lina", handle: "@linax", activity: "Online")
     ]
 
-    var filteredFriends: [Friend] {
-        friends.filter { friend in
-            let matchesSearch = search.isEmpty ||
-                friend.name.localizedCaseInsensitiveContains(search) ||
-                friend.username.localizedCaseInsensitiveContains(search)
+    @State private var requests = [
+        Player(name: "Hamad", handle: "@hamadplays", activity: "8 mutual friends"),
+        Player(name: "Reem", handle: "@reem.gg", activity: "5 mutual friends"),
+        Player(name: "Ali", handle: "@aliace", activity: "3 mutual friends")
+    ]
 
-            let matchesFilter = selectedFilter == "All" ||
-                friend.status == selectedFilter
+    private let discoveries = [
+        Player(name: "Khalid", handle: "@khalidfps", activity: "Valorant"),
+        Player(name: "Dana", handle: "@danapixel", activity: "Fortnite"),
+        Player(name: "Yusuf", handle: "@yusufrl", activity: "Rocket League")
+    ]
 
-            return matchesSearch && matchesFilter
+    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
+    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
+    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+
+    private var results: [Player] {
+        let players: [Player]
+        switch filter {
+        case .friends: players = friends
+        case .requests: players = requests
+        case .discover: players = discoveries
+        }
+
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return players.filter {
+            query.isEmpty ||
+            "\($0.name) \($0.handle)".localizedCaseInsensitiveContains(query)
         }
     }
 
     var body: some View {
-        ZStack {
-            background.ignoresSafeArea()
-
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
-
-                    Text("Your Circle")
-                        .font(.largeTitle.bold())
-
-                    Text("Connect with your gaming friends.")
-                        .font(.subheadline)
-                        .foregroundStyle(.gray)
-
-                    searchBar
-
-                    filterBar
-
-                    HStack {
-                        Text("Friends")
-                            .font(.headline)
-
-                        Spacer()
-
-                        Text("\(friends.count) Friends")
-                            .font(.caption)
-                            .foregroundStyle(.gray)
-                    }
-
-                    if filteredFriends.isEmpty {
-                        Text("No friends found")
-                            .foregroundStyle(.gray)
-                            .frame(maxWidth: .infinity)
-                            .padding(30)
-                    }
-
-                    ForEach(filteredFriends) { friend in
-                        friendRow(friend)
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("FRIENDS & ACTIVITY")
+                        .font(.caption2.bold()).tracking(1.5)
+                        .foregroundStyle(.secondary)
+                    Text("Your circle").font(.title2.bold())
                 }
-                .padding(16)
-            }
-        }
-        .preferredColorScheme(.dark)
-    }
 
-    private var searchBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.gray)
-
-            TextField("Search friends", text: $search)
-                .autocorrectionDisabled()
-
-            if !search.isEmpty {
-                Button {
-                    search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.gray)
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search players or gamertags", text: $search)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
-            }
-        }
-        .padding(15)
-        .background(card)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
+                .padding(13)
+                .background(card, in: RoundedRectangle(cornerRadius: 14))
 
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(
-                    ["All", "Online", "In-Game", "Away", "Offline"],
-                    id: \.self
-                ) { filter in
-                    Button {
-                        selectedFilter = filter
-                    } label: {
-                        Text(filter)
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(
-                                selectedFilter == filter ? purple : card
-                            )
-                            .clipShape(Capsule())
-                            .foregroundStyle(.white)
+                Picker("Social filter", selection: $filter) {
+                    Text("Friends \(friends.count)").tag(Filter.friends)
+                    Text("Requests \(requests.count)").tag(Filter.requests)
+                    Text("Discover").tag(Filter.discover)
+                }
+                .pickerStyle(.segmented)
+
+                if results.isEmpty {
+                    Text(search.isEmpty ? "Nobody to show yet." : "No matching players.")
+                        .foregroundStyle(.secondary)
+                } else if filter == .friends {
+                    section("Playing now", players: results.filter(\.isPlaying))
+                    section("Online", players: results.filter { !$0.isPlaying })
+                } else {
+                    ForEach(results) { player in
+                        playerRow(player)
                     }
                 }
             }
+            .padding(16)
+            .frame(maxWidth: 580)
+            .frame(maxWidth: .infinity)
+        }
+        .background(background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .environment(\.colorScheme, .dark)
+        .alert("Social", isPresented: Binding(
+            get: { feedback != nil },
+            set: { if !$0 { feedback = nil } }
+        )) {
+            Button("OK", role: .cancel) { feedback = nil }
+        } message: {
+            Text(feedback ?? "")
         }
     }
 
-    private func friendRow(_ friend: Friend) -> some View {
-        HStack(spacing: 14) {
+    @ViewBuilder
+    private func section(_ title: String, players: [Player]) -> some View {
+        if !players.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline).padding(.bottom, 4)
+                ForEach(players) { player in
+                    playerRow(player)
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
 
+    private func playerRow(_ player: Player) -> some View {
+        HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
                 Circle()
-                    .fill(purple.opacity(0.85))
-                    .frame(width: 52, height: 52)
-                    .overlay {
-                        Text(String(friend.name.prefix(1)))
-                            .font(.title2.bold())
-                    }
+                    .fill(accent.opacity(0.15))
+                    .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
+                    .frame(width: 42, height: 42)
 
-                Circle()
-                    .fill(statusColor(friend.status))
-                    .frame(width: 13, height: 13)
-                    .overlay {
-                        Circle().stroke(card, lineWidth: 2)
-                    }
+                if filter == .friends {
+                    Circle().fill(accent).frame(width: 9, height: 9)
+                        .overlay { Circle().strokeBorder(card, lineWidth: 1.5) }
+                }
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(player.name).font(.subheadline.bold())
+                Text("\(player.handle) · \(player.activity)")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text(friend.name)
-                    .font(.headline)
+            Spacer(minLength: 4)
+            actions(for: player)
+        }
+        .padding(12)
+        .background(card, in: RoundedRectangle(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
+    }
 
-                Text(friend.username)
-                    .font(.caption)
-                    .foregroundStyle(.gray)
-
-                Text(friend.game)
-                    .font(.caption)
-                    .foregroundStyle(statusColor(friend.status))
+    @ViewBuilder
+    private func actions(for player: Player) -> some View {
+        switch filter {
+        case .friends:
+            if player.isPlaying {
+                Button("Join") {
+                    if let onJoin {
+                        onJoin(player.handle)
+                    } else {
+                        feedback = "Selected \(player.name)’s squad."
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(accent)
+            } else {
+                Button {
+                    if let onMessage {
+                        onMessage(player.handle)
+                    } else {
+                        feedback = "Selected \(player.name) for chat."
+                    }
+                } label: {
+                    Image(systemName: "bubble.left")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .accessibilityLabel("Message \(player.name)")
             }
-
-            Spacer()
 
             Menu {
-                Button(role: .destructive) {
-                    friends.removeAll { $0.id == friend.id }
-                } label: {
-                    Label("Remove Friend", systemImage: "person.badge.minus")
+                Button("Remove friend", role: .destructive) {
+                    friends.removeAll { $0.id == player.id }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.title3)
-                    .foregroundStyle(.gray)
-                    .padding(10)
+                Image(systemName: "person.fill.xmark")
+                    .foregroundStyle(.pink)
+                    .frame(minWidth: 34, minHeight: 44)
             }
-        }
-        .padding(16)
-        .background(card)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-    }
+            .accessibilityLabel("Manage \(player.name)")
 
-    private func statusColor(_ status: String) -> Color {
-        switch status {
-        case "Online":
-            return turquoise
-        case "In-Game":
-            return purple
-        case "Away":
-            return .orange
-        default:
-            return .gray
+        case .requests:
+            Button("Accept") {
+                friends.append(Player(name: player.name, handle: player.handle, activity: "Online"))
+                requests.removeAll { $0.id == player.id }
+            }
+            .buttonStyle(.bordered)
+            .tint(accent)
+
+        case .discover:
+            Button(sentRequests.contains(player.id) ? "Sent" : "Add") {
+                sentRequests.insert(player.id)
+            }
+            .buttonStyle(.bordered)
+            .tint(accent)
+            .disabled(sentRequests.contains(player.id))
         }
     }
-}
-
-#Preview {
-    FriendsListView()
 }
