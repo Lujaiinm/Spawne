@@ -6,7 +6,6 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-
             HomeFeedView(selectedTab: $selectedTab)
                 .tabItem {
                     Label("Home", systemImage: "house")
@@ -19,9 +18,6 @@ struct ContentView: View {
                 }
                 .tag(1)
 
-            PlayHubView()
-                .tabItem {
-                    Label("Play", systemImage: "gamecontroller")
             NavigationStack {
                 PlayHubView { destination in
                     activeDestination = destination

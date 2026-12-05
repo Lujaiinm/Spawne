@@ -2,6 +2,7 @@ import SwiftUI
 
 struct TournamentView: View {
     @Binding var selectedTab: Int
+    @Environment(\.dismiss) private var dismiss
     @State private var isRegistered = false
     @State private var showBracket = false
 
@@ -9,9 +10,9 @@ struct TournamentView: View {
         ZStack {
             PTBackground()
             VStack(spacing: 0) {
-                PTHeader(caption: "Weekly tournament", title: "Gulf Clash") { selectedTab = 0 }
-
-                ScrollView(showsIndicators: false) {
+                PTHeader(caption: "Weekly tournament", title: "Gulf Clash") {
+                    dismiss()
+                };              ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                         hero
                         statTiles
