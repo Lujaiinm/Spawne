@@ -12,11 +12,18 @@ struct ContentView: View {
                 }
                 .tag(0)
 
-            FriendsListView()
-                .tabItem {
-                    Label("Social", systemImage: "person.2")
+            FriendsListView(
+                onJoin: { _ in
+                    selectedTab = 2
+                },
+                onMessage: { _ in
+                    selectedTab = 3
                 }
-                .tag(1)
+            )
+            .tabItem {
+                Label("Social", systemImage: "person.2")
+            }
+            .tag(1)
 
             NavigationStack {
                 PlayHubView { destination in

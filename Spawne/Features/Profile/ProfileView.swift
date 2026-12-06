@@ -165,12 +165,17 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             VStack(spacing: 0) {
-                overviewRow(
-                    "books.vertical",
-                    Color(red: 0.55, green: 0.50, blue: 0.98),
-                    "Game library",
-                    "4 connected games"
-                )
+                NavigationLink {
+                    DiscoverView()
+                } label: {
+                    overviewRow(
+                        "books.vertical",
+                        Color(red: 0.55, green: 0.50, blue: 0.98),
+                        "Game library",
+                        "4 connected games"
+                    )
+                }
+                .buttonStyle(.plain)
 
                 divider
 
