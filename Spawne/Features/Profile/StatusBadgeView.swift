@@ -83,6 +83,7 @@ struct StatusBadgeView: View {
 // MARK: Activity status selection screen
 
 struct ActivityStatusView: View {
+    @Binding var selectedStatus: PlayerActivityStatus
 
     let background = Color(
         red: 14/255,
@@ -107,10 +108,6 @@ struct ActivityStatusView: View {
         green: 245/255,
         blue: 212/255
     )
-
-    // Temporary selected status
-
-    @State private var selectedStatus: PlayerActivityStatus = .online
 
     var body: some View {
         ScrollView {
@@ -296,6 +293,5 @@ struct ActivityStatusView: View {
 // MARK: Xcode preview
 
 #Preview {
-    ActivityStatusView()
+    ActivityStatusView(selectedStatus: .constant(.online))
 }
-

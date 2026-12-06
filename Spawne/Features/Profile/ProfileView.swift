@@ -12,6 +12,7 @@ struct ProfileData {
 struct ProfileView: View {
     @State private var profile = ProfileData()
     @State private var showEdit = false
+    @State private var activityStatus: PlayerActivityStatus = .online
 
     // Screen-Time Guardian
     @State private var dailyLimit = 3.0
@@ -89,6 +90,9 @@ struct ProfileView: View {
                      : "\(profile.gamertag) · \(profile.location)")
                     .font(.system(size: 15))
                     .foregroundColor(PT.textSecondary)
+
+                StatusBadgeView(status: activityStatus)
+                    .padding(.top, 2)
 
                 if profile.bio.isEmpty {
                     Button {
@@ -170,17 +174,29 @@ struct ProfileView: View {
 
                 divider
 
-                overviewRow(
-                    "gift",
-                    Color(red: 0.98, green: 0.68, blue: 0.35),
-                    "Rewards & collections",
-                    "2 unclaimed items"
-                )
                 NavigationLink {
                     RewardsView()
                 } label: {
-                    overviewRow("gift", Color(red: 0.98, green: 0.68, blue: 0.35),
-                                "Rewards & collections", "2 unclaimed items")
+                    overviewRow(
+                        "gift",
+                        Color(red: 0.98, green: 0.68, blue: 0.35),
+                        "Rewards & collections",
+                        "2 unclaimed items"
+                    )
+                }
+                .buttonStyle(.plain)
+
+                divider
+
+                NavigationLink {
+                    ActivityStatusView(selectedStatus: $activityStatus)
+                } label: {
+                    overviewRow(
+                        "circle.lefthalf.filled",
+                        Color(red: 0, green: 245/255, blue: 212/255),
+                        "Activity status",
+                        activityStatus.rawValue
+                    )
                 }
                 .buttonStyle(.plain)
 
