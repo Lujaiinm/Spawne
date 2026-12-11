@@ -2,28 +2,51 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var selectedTab = 4
+    @State private var activeDestination: PlayHubView.Destination?
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            Text("Home Feed (Naba)")
+            HomeFeedView(selectedTab: $selectedTab)
                 .tabItem {
                     Label("Home", systemImage: "house")
                 }
                 .tag(0)
 
-            Text("Social & Friends (Aesha / Yara)")
-                .tabItem {
-                    Label("Social", systemImage: "person.2")
+            FriendsListView(
+                onJoin: { _ in
+                    selectedTab = 2
+                },
+                onMessage: { _ in
+                    selectedTab = 3
                 }
-                .tag(1)
+            )
+            .tabItem {
+                Label("Social", systemImage: "person.2")
+            }
+            .tag(1)
 
-            TournamentsView()
-                .tabItem {
-                    Label("Play", systemImage: "gamecontroller")
+            NavigationStack {
+                PlayHubView { destination in
+                    activeDestination = destination
                 }
-                .tag(2)
+                .navigationDestination(item: $activeDestination) { destination in
+                    switch destination {
+                    case .gameLibrary:
+                        DiscoverView()
+                    case .dailyDrop:
+                        DailyDropView()
+                    case .rewards:
+                        RewardsView()
+                    case .bracket:
+                        TournamentView(selectedTab: $selectedTab)
+                    }
+                }
+            }
+            .tabItem {
+                Label("Play", systemImage: "gamecontroller")
+            }
+            .tag(2)
 
-            // Tab 4: Inbox (Marwa's Live Chat)
             MessagesView()
                 .tabItem {
                     Label("Inbox", systemImage: "bubble.left")
