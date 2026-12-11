@@ -1,4 +1,6 @@
 import SwiftUI
+import FirebaseFirestore
+import FirebaseAuth
 
 struct ProfileData {
     var displayName = "Nova"
@@ -43,8 +45,34 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
             }
+            .task {
+                await loadActivityStatus()
+            }
         }
     }
+    
+    @MainActor
+    private func loadActivityStatus() async {
+        do {
+            let uid = try await AuthService.shared
+                .signInIfNeeded()
+
+            let document = try await Firestore.firestore()
+                .collection("users")
+                .document(uid)
+                .getDocument()
+
+            if let savedStatus = document.data()?["status"] as? String,
+               let status = PlayerActivityStatus(rawValue: savedStatus) {
+
+                activityStatus = status
+            }
+
+        } catch {
+            print("Error loading activity status: \(error.localizedDescription)")
+        }
+    }
+
 
     // MARK: Player card
     private var playerCard: some View {
