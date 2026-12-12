@@ -1,91 +1,351 @@
-//
-//  CollectionsView.swift
-//  Spawne
-//
-//  Created by Lujain Saleh on 29/11/2026.
-//
-
 import SwiftUI
 
-struct CollectionsView: View {
-    private struct Collectible: Identifiable {
-        let name: String
-        let kind: String
-        let icon: String
-        let unlockHint: String?
+// MARK: - Shared header for gamification screens
 
-        var id: String { name }
-    }
-
-    @State private var featuredItem = "Pulse Starter"
-
-    private let items = [
-        Collectible(name: "Pulse Starter", kind: "Badge", icon: "bolt.fill", unlockHint: nil),
-        Collectible(name: "Squad Signal", kind: "Badge", icon: "person.2.fill", unlockHint: nil),
-        Collectible(name: "Violet Circuit", kind: "Profile frame", icon: "person.crop.square", unlockHint: nil),
-        Collectible(name: "Streak Spark", kind: "Badge", icon: "flame.fill", unlockHint: "Reach a 7-day streak."),
-        Collectible(name: "Arcade Glow", kind: "Profile frame", icon: "gamecontroller.fill", unlockHint: "Play five matches.")
-    ]
+struct PTIconHeader: View {
+    let icon: String
+    let tint: Color
+    let caption: String
+    let title: String
+    let onBack: () -> Void
 
     var body: some View {
-        GamificationPage(title: "Collections", subtitle: "Browse your rewards and feature a favorite.") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(items.filter { $0.unlockHint == nil }.count) of \(items.count) collected")
-                    .font(.headline)
-                    .foregroundStyle(GamificationStyle.statusAccent)
-                Text("Featured reward: \(featuredItem)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .gamificationCard()
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button(action: onBack) {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Circle().fill(PT.card))
+                        .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
+                }
+                .accessibilityLabel("Back")
 
-            ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(item.name, systemImage: item.icon)
-                        .font(.headline)
+                PTIconTile(systemName: icon, tint: tint, size: 44)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(caption.uppercased())
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(1.6)
+                        .foregroundColor(PT.textSecondary)
+                    Text(title)
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundColor(.white)
                         .accessibilityAddTraits(.isHeader)
+                }
 
-                    Text(item.kind)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
 
-                    if let hint = item.unlockHint {
-                        Label("Locked", systemImage: "lock.fill")
-                            .font(.subheadline.bold())
-                        Text(hint)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else if featuredItem == item.name {
-                        Label("Featured", systemImage: "star.fill")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(GamificationStyle.statusAccent)
-                    } else {
-                        Button {
-                            featuredItem = item.name
-                        } label: {
-                            Label("Feature reward", systemImage: "star")
-                                .font(.subheadline.bold())
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .foregroundStyle(.white)
-                                .background(GamificationStyle.violet, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Feature \(item.name)")
+            Rectangle().fill(PT.stroke).frame(height: 1)
+        }
+    }
+}
+
+// MARK: - Reward art
+
+struct RewardArt: View {
+    let colors: [Color]
+    var locked = false
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                .overlay(
+                    Circle()
+                        .fill(Color(white: 0.12).opacity(0.92))
+                        .frame(width: 50, height: 50)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.30), lineWidth: 5)
+                                .frame(width: 60, height: 60)
+                        )
+                        .overlay(
+                            Image(systemName: "person")
+                                .font(.system(size: 18, weight: .light))
+                                .foregroundColor(.white.opacity(0.85))
+                        )
+                )
+
+            if locked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.black.opacity(0.65)))
+                    .padding(8)
+            }
+        }
+        .frame(height: 112)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+// MARK: - Rewards
+
+struct RewardsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = DropStore.shared
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    private var ownedThemes: [RewardTheme] {
+        RewardCatalog.all.filter { store.claimedRewards.contains($0.id) }
+    }
+
+    private var shopThemes: [RewardTheme] {
+        RewardCatalog.all.filter { !store.claimedRewards.contains($0.id) }
+    }
+
+    var body: some View {
+        ZStack {
+            PTBackground()
+
+            VStack(spacing: 0) {
+                PTIconHeader(
+                    icon: "gift",
+                    tint: Color(red: 0.98, green: 0.68, blue: 0.35),
+                    caption: "Points & collections",
+                    title: "Rewards"
+                ) {
+                    dismiss()
+                }
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 26) {
+                        pointsCard
+                        collectionSection
+                        if !shopThemes.isEmpty { shopSection }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 120)
+                }
+            }
+
+            if store.isLoading && !store.isReady {
+                ProgressView("Loading your rewards…")
+                    .tint(store.theme.accentColor)
+                    .padding(18)
+                    .background(store.theme.cardColor, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+        .task { store.start() }
+        .preferredColorScheme(.dark)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+    }
+
+    // MARK: Points balance
+
+    private var pointsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SPAWNE POINTS")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(1.4)
+                .foregroundColor(PT.textSecondary)
+
+            HStack {
+                Image(systemName: "link.circle")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundColor(store.theme.secondaryAccentColor)
+
+                Text(store.points.formatted())
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundColor(.white)
+
+                Spacer()
+
+                NavigationLink {
+                    DailyDropView()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Earn SP")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(store.theme.secondaryAccentColor)
+                }
+            }
+
+            Text("Your balance is saved to your Spawne account.")
+                .font(.system(size: 10))
+                .foregroundColor(PT.textSecondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [store.theme.glowColor.opacity(0.30), store.theme.cardColor],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(store.theme.accentColor.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: Collection
+
+    private var collectionSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("Your collection")
+
+            if ownedThemes.isEmpty {
+                emptyCollection
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(ownedThemes) { theme in
+                        themeTile(
+                            theme,
+                            isOwned: true,
+                            isEquipped: store.equippedThemeID == theme.id,
+                            canAfford: true
+                        )
                     }
                 }
-                .gamificationCard()
+            }
+        }
+    }
+
+    private var emptyCollection: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "shippingbox")
+                .font(.system(size: 22))
+                .foregroundColor(PT.textSecondary)
+            Text("Your collection is waiting")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+            Text("Unlock a theme from the shop to customise Spawne.")
+                .font(.system(size: 10))
+                .foregroundColor(PT.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .ptCard(radius: 18)
+    }
+
+    // MARK: Shop
+
+    private var shopSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("Rewards shop")
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(shopThemes) { theme in
+                    themeTile(
+                        theme,
+                        isOwned: false,
+                        isEquipped: false,
+                        canAfford: store.points >= theme.cost
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: Reusable UI
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundColor(.white)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func themeTile(
+        _ theme: RewardTheme,
+        isOwned: Bool,
+        isEquipped: Bool,
+        canAfford: Bool
+    ) -> some View {
+        let subtitle: String = {
+            if isEquipped { return "Claimed · Equipped" }
+            if isOwned { return "Tap to equip" }
+            return "\(theme.cost.formatted()) SP"
+        }()
+
+        return Button {
+            if isOwned {
+                equip(theme)
+            } else {
+                buy(theme)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                RewardArt(colors: theme.previewColors, locked: !isOwned && !canAfford)
+                    .overlay(alignment: .topTrailing) {
+                        if isEquipped {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 19))
+                                .foregroundColor(.white)
+                                .padding(8)
+                        }
+                    }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.name)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: isEquipped ? .bold : .regular))
+                        .foregroundColor(isEquipped ? store.theme.secondaryAccentColor : PT.textSecondary)
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .ptCard(radius: 18)
+        }
+        .buttonStyle(.plain)
+        .disabled(isEquipped || (!isOwned && !canAfford) || !store.isReady)
+        .accessibilityHint(
+            isEquipped ? "This theme is already equipped."
+                : isOwned ? "Equip this theme."
+                : canAfford ? "Purchase this theme for \(theme.cost) points."
+                : "Not enough points to purchase this theme."
+        )
+    }
+
+    // MARK: Actions
+
+    private func buy(_ theme: RewardTheme) {
+        Task {
+            do {
+                try await store.purchaseReward(theme)
+            } catch {
+                store.issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func equip(_ theme: RewardTheme) {
+        Task {
+            do {
+                try await store.equipReward(theme)
+            } catch {
+                store.issue = error.localizedDescription
             }
         }
     }
 }
 
-#Preview("Light") {
-    CollectionsView()
-        .preferredColorScheme(.light)
-}
-
-#Preview("Dark") {
-    CollectionsView()
-        .preferredColorScheme(.dark)
+#Preview {
+    NavigationStack { RewardsView() }
 }

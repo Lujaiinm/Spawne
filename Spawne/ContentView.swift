@@ -1,24 +1,32 @@
 import SwiftUI
 
 struct ContentView: View {
+    @ObservedObject private var store = DropStore.shared
+    @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            Text("Home Feed (Naba)")
+            HomeFeedView(selectedTab: $selectedTab)
                 .tabItem {
                     Label("Home", systemImage: "house")
                 }
                 .tag(0)
 
-            FriendsListView()
-                .tabItem {
-                    Label("Social", systemImage: "person.2")
+            FriendsListView(
+                onJoin: { _ in
+                    selectedTab = 2
+                },
+                onMessage: { _ in
+                    selectedTab = 3
                 }
-                .tag(1)
+            )
+            .tabItem {
+                Label("Social", systemImage: "person.2")
+            }
+            .tag(1)
 
-            // Uses PlayHubView (which links to MajlisLobbyView) or swap in TournamentView(selectedTab: $selectedTab)
-            PlayHubView()
+            PlayHubView(selectedTab: $selectedTab)
                 .tabItem {
                     Label("Play", systemImage: "gamecontroller")
                 }
@@ -36,7 +44,24 @@ struct ContentView: View {
                 }
                 .tag(4)
         }
-        .tint(Color(red: 0.42, green: 0.17, blue: 0.85))
+        .tint(store.palette.first ?? PT.accent)
+        .task {
+            store.start()
+            while !Task.isCancelled {
+                store.refreshDay()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { store.refreshDay() }
+        }
+        .alert("Daily Drop & Rewards", isPresented: Binding(
+            get: { store.issue != nil },
+            set: { if !$0 { store.issue = nil } }
+        )) {
+            Button("Retry") { store.retry() }
+            Button("Close", role: .cancel) {}
+        } message: { Text(store.issue ?? "") }
         .preferredColorScheme(.dark)
     }
 }

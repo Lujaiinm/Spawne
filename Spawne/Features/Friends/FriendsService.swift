@@ -23,6 +23,7 @@ final class FriendsService: ObservableObject {
 
     @Published private(set) var players: [FriendPlayer] = []
     @Published private(set) var connections: [String: Connection] = [:]
+    @Published private(set) var hasSharedCard = false
     @Published var errorMessage: String?
 
     private var authListener: AuthStateDidChangeListenerHandle?
@@ -53,14 +54,14 @@ final class FriendsService: ObservableObject {
                     self.triedGuestSignIn = true
                     self.reset()
                     self.activeUID = uid
-                    await self.connect(uid, token: self.session)
+                    self.connect(uid, token: self.session)
                 } else {
                     self.reset()
                     guard !self.triedGuestSignIn else { return }
 
                     self.triedGuestSignIn = true
                     do {
-                        _ = try await Auth.auth().signInAnonymously()
+                        _ = try await AuthService.shared.signInIfNeeded()
                     } catch {
                         if self.opening == token {
                             self.errorMessage = error.localizedDescription
@@ -88,56 +89,53 @@ final class FriendsService: ObservableObject {
         listeners.removeAll()
         players = []
         connections = [:]
+        hasSharedCard = false
         activeUID = nil
     }
 
-    private func connect(_ uid: String, token: UUID) async {
+    private func connect(_ uid: String, token: UUID) {
         let db = Firestore.firestore()
         let directory = db.collection("spawnePlayersPublic")
 
-        do {
-            let profile = try? await db.collection("users")
-                .document(uid)
-                .getDocument()
+        let playersListener = directory.addSnapshotListener { [weak self] snapshot, error in
+            let sharedCard = snapshot?.documents.contains { $0.documentID == uid } == true
+            let rows: [FriendPlayer] = snapshot?.documents
+                .filter { $0.documentID != uid }
+                .map { document in
+                    let data = document.data()
+                    return FriendPlayer(
+                        id: document.documentID,
+                        name: data["name"] as? String ?? "Player",
+                        handle: data["handle"] as? String ?? "",
+                        activity: data["activity"] as? String ?? "",
+                        isPlaying: data["isPlaying"] as? Bool ?? false
+                    )
+                } ?? []
 
-            guard session == token,
-                  Auth.auth().currentUser?.uid == uid else { return }
+            Task { @MainActor in
+                guard let self, self.session == token else { return }
 
-            let fields = profile?.data() ?? [:]
+                if let error {
+                    self.errorMessage = error.localizedDescription
+                    return
+                }
 
-            let name = fields["displayName"] as? String
-                ?? fields["name"] as? String
-                ?? fields["username"] as? String
-                ?? Auth.auth().currentUser?.displayName
-                ?? "Player \(uid.prefix(5))"
+                self.hasSharedCard = sharedCard
+                self.players = rows.sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }
+            }
+        }
 
-            let handle = fields["handle"] as? String
-                ?? fields["username"] as? String
-                ?? "@\(uid.prefix(6))"
+        listeners.append(playersListener)
 
-            try await directory.document(uid).setData([
-                "name": String(name.prefix(60)),
-                "handle": String(handle.prefix(60)),
-                "activity": String((fields["activity"] as? String ?? "").prefix(80)),
-                "isPlaying": fields["isPlaying"] as? Bool
-                    ?? (fields["status"] as? String == "playing")
-            ])
-
-            guard session == token else { return }
-
-            let playersListener = directory.addSnapshotListener { [weak self] snapshot, error in
-                let rows: [FriendPlayer] = snapshot?.documents
-                    .filter { $0.documentID != uid }
-                    .map { document in
-                        let data = document.data()
-                        return FriendPlayer(
-                            id: document.documentID,
-                            name: data["name"] as? String ?? "Player",
-                            handle: data["handle"] as? String ?? "",
-                            activity: data["activity"] as? String ?? "",
-                            isPlaying: data["isPlaying"] as? Bool ?? false
-                        )
-                    } ?? []
+        let connectionsListener = db.collection("users")
+            .document(uid)
+            .collection("connections")
+            .addSnapshotListener { [weak self] snapshot, error in
+                let rows = snapshot?.documents.map { document in
+                    (document.documentID, document.data()["state"] as? String ?? "")
+                } ?? []
 
                 Task { @MainActor in
                     guard let self, self.session == token else { return }
@@ -147,44 +145,40 @@ final class FriendsService: ObservableObject {
                         return
                     }
 
-                    self.players = rows.sorted {
-                        $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                    var result: [String: Connection] = [:]
+                    for (id, state) in rows {
+                        result[id] = Connection(rawValue: state)
                     }
+                    self.connections = result
                 }
             }
 
-            listeners.append(playersListener)
+        listeners.append(connectionsListener)
+    }
 
-            let connectionsListener = db.collection("users")
-                .document(uid)
-                .collection("connections")
-                .addSnapshotListener { [weak self] snapshot, error in
-                    let rows = snapshot?.documents.map { document in
-                        (document.documentID, document.data()["state"] as? String ?? "")
-                    } ?? []
-
-                    Task { @MainActor in
-                        guard let self, self.session == token else { return }
-
-                        if let error {
-                            self.errorMessage = error.localizedDescription
-                            return
-                        }
-
-                        var result: [String: Connection] = [:]
-                        for (id, state) in rows {
-                            result[id] = Connection(rawValue: state)
-                        }
-                        self.connections = result
-                    }
-                }
-
-            listeners.append(connectionsListener)
-        } catch {
-            if session == token {
-                errorMessage = error.localizedDescription
-            }
+    func sharePlayerCard() async throws {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let db = Firestore.firestore()
+        let snapshot = try await db.collection("users").document(uid).getDocument()
+        let fields = snapshot.data() ?? [:]
+        guard Auth.auth().currentUser?.uid == uid else { return }
+        guard fields["isPrivate"] as? Bool != true else {
+            throw NSError(domain: "Friends", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Turn off Private profile before sharing your player card."
+            ])
         }
+
+        let name = fields["displayName"] as? String ?? fields["username"] as? String ?? "Player \(uid.prefix(5))"
+        let handle = fields["gamertag"] as? String ?? fields["handle"] as? String ?? "@\(uid.prefix(6))"
+        let displayName = name.isEmpty ? "Player \(uid.prefix(5))" : name
+        let gamertag = handle.isEmpty ? "@\(uid.prefix(6))" : handle
+
+        try await db.collection("spawnePlayersPublic").document(uid).setData([
+            "name": String(displayName.prefix(60)),
+            "handle": String(gamertag.prefix(60)),
+            "activity": String((fields["activity"] as? String ?? "").prefix(80)),
+            "isPlaying": fields["isPlaying"] as? Bool ?? (fields["status"] as? String == "playing")
+        ], merge: true)
     }
 
     func change(_ action: Action, for player: FriendPlayer) async {

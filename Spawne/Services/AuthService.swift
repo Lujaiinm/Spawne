@@ -1,17 +1,37 @@
-//
-//  AuthService.swift
-//  Spawne
-//
-//  Created by Lujain Saleh on 29/11/2026.
-//
 import FirebaseAuth
 
-enum AuthService {
-    static func signInIfNeeded() async throws {
-        let auth = Auth.auth()
+@MainActor
+final class AuthService {
+    static let shared = AuthService()
 
-        if auth.currentUser == nil {
-            _ = try await auth.signInAnonymously()
+    private var signInTask: Task<String, Error>?
+
+    private init() {}
+
+    var currentUserId: String? {
+        Auth.auth().currentUser?.uid
+    }
+
+    func signInIfNeeded() async throws -> String {
+        if let currentUserId {
+            return currentUserId
         }
+        if let signInTask {
+            return try await signInTask.value
+        }
+
+        let task = Task {
+            let result = try await Auth.auth().signInAnonymously()
+            return result.user.uid
+        }
+        signInTask = task
+        defer { signInTask = nil }
+        return try await task.value
+    }
+
+    func canHostTournaments() async throws -> Bool {
+        guard let user = Auth.auth().currentUser else { return false }
+        let token = try await user.getIDTokenResult()
+        return token.claims["tournamentHost"] as? Bool == true
     }
 }

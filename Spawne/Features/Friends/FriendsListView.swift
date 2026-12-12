@@ -30,6 +30,7 @@ struct FriendsListView: View {
     @State private var search = ""
     @State private var filter = Filter.friends
     @State private var feedback: String?
+    @State private var sharingCard = false
 
     private var friends: [Player] {
         social.players.filter { social.connections[$0.id] == .friend }
@@ -93,6 +94,25 @@ struct FriendsListView: View {
                     Text("Discover").tag(Filter.discover)
                 }
                 .pickerStyle(.segmented)
+
+                if filter == .discover && !social.hasSharedCard {
+                    Button("Share my player card") {
+                        sharingCard = true
+                        Task {
+                            defer { sharingCard = false }
+                            do {
+                                try await social.sharePlayerCard()
+                                feedback = "Other signed-in players can now find your name and gamertag."
+                            } catch {
+                                feedback = error.localizedDescription
+                            }
+                        }
+                    }
+                    .disabled(sharingCard)
+                    Text("Share your name and gamertag before sending friend requests.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
 
                 if results.isEmpty {
                     Text(search.isEmpty ? "Nobody to show yet." : "No matching players.")
@@ -226,7 +246,7 @@ struct FriendsListView: View {
             }
             .buttonStyle(.bordered)
             .tint(accent)
-            .disabled(sentRequests.contains(player.id))
+            .disabled(!social.hasSharedCard || sentRequests.contains(player.id))
         }
     }
 }

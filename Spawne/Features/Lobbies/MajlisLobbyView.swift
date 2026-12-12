@@ -33,6 +33,7 @@ struct MajlisLobbyView: View {
     @State private var messages: [MajlisChatMessage] = []
     @State private var chatListener: ListenerRegistration?
     @State private var chatRoomID: String?
+    @State private var leavingRoomID: String?
     @State private var chatSession = UUID()
     @State private var pendingText: String?
     @State private var pendingID = UUID().uuidString
@@ -72,6 +73,7 @@ struct MajlisLobbyView: View {
                 let token = session
                 uid = id
                 snapshots = []
+                leavingRoomID = nil
                 draft = ""
                 stopChat()
                 busy = false
@@ -87,6 +89,10 @@ struct MajlisLobbyView: View {
                         switch result {
                         case .success(let rooms):
                             snapshots = rooms
+                            if let leavingRoomID, let uid,
+                               rooms.first(where: { $0.id == leavingRoomID })?.members[uid] == nil {
+                                self.leavingRoomID = nil
+                            }
                             loaded = true
                             updateChat()
                         case .failure(let error):
@@ -121,7 +127,7 @@ struct MajlisLobbyView: View {
     }
 
     private func updateChat() {
-        let next = loaded && isJoined ? room.rawValue : nil
+        let next = loaded && isJoined && leavingRoomID != room.rawValue ? room.rawValue : nil
         guard next != chatRoomID else { return }
         stopChat()
         guard let next else { return }
@@ -291,7 +297,20 @@ struct MajlisLobbyView: View {
                     color: isJoined ? .pink : accent) {
                 let destination = room
                 if isJoined {
-                    perform { try await service.leave(destination) }
+                    perform {
+                        let token = session
+                        leavingRoomID = destination.rawValue
+                        stopChat()
+                        do {
+                            try await service.leave(destination)
+                        } catch {
+                            if session == token {
+                                leavingRoomID = nil
+                                updateChat()
+                            }
+                            throw error
+                        }
+                    }
                 } else {
                     let name = Auth.auth().currentUser?.displayName ?? ""
                     perform { try await service.join(destination, playerName: name) }

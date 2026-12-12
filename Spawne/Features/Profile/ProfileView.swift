@@ -1,28 +1,42 @@
 import SwiftUI
+import FirebaseFirestore
+import PhotosUI
+import UIKit
 
-struct ProfileData {
-    var displayName = "Nova"
-    var gamertag = "@novaa"
-    var bio = ""
-    var location = "Bahrain"
-    var isPrivate = false
-}
-
-// MARK: - Profile (player card)
+// MARK: - Profile
 struct ProfileView: View {
-    @State private var profile = ProfileData()
+    @ObservedObject private var dropStore = DropStore.shared
+    @State private var profile = UserProfileModel()
+    @State private var profileLoaded = false
+    @State private var profileError: String?
     @State private var showEdit = false
+    @State private var activityStatus: PlayerActivityStatus = .online
+
+    // Screen-Time Guardian
+    @State private var dailyLimit = 3.0
+    @State private var guardianEnabled = true
 
     var body: some View {
         NavigationStack {
             ZStack {
                 PTBackground()
+
                 VStack(spacing: 0) {
                     PTHeader(caption: "Player card", title: "Profile")
+
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 28) {
                             playerCard
+                            if let profileError {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(profileError)
+                                        .foregroundColor(PT.danger)
+                                    Button("Retry") { Task { await loadProfile() } }
+                                        .tint(PT.accent)
+                                }
+                            }
                             playerOverview
+                            screenTimeGuardian
                             favoriteGames
                         }
                         .padding(.horizontal, 20)
@@ -35,20 +49,65 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
             }
+            .task { await loadActivityStatus() }
+            .task { await loadProfile() }
         }
     }
+
+    private func loadProfile() async {
+        profileError = nil
+        do {
+            profile = try await ProfileAndTournamentService.shared.loadProfile()
+            profileLoaded = true
+        } catch {
+            profileError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadActivityStatus() async {
+        do {
+            let uid = try await AuthService.shared
+                .signInIfNeeded()
+
+            let document = try await Firestore.firestore()
+                .collection("users")
+                .document(uid)
+                .getDocument()
+
+            if let savedStatus = document.data()?["status"] as? String,
+               let status = PlayerActivityStatus(rawValue: savedStatus) {
+
+                activityStatus = status
+            }
+
+        } catch {
+            print("Error loading activity status: \(error.localizedDescription)")
+        }
+    }
+
 
     // MARK: Player card
     private var playerCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PTBanner()
-                .frame(height: 120)
+            ProfilePhoto(url: profile.bannerURL) {
+                PTBanner()
+            }
+            .frame(height: 120)
 
             HStack(alignment: .top) {
-                PTAvatar(size: 88, showPlus: true)
-                    .offset(y: -44)
+                ProfilePhoto(url: profile.avatarURL) {
+                    PTAvatar(size: 88, showPlus: true)
+                }
+                .frame(width: 88, height: 88)
+                .clipShape(Circle())
+                .offset(y: -44)
+
                 Spacer()
-                Button { showEdit = true } label: {
+
+                Button {
+                    showEdit = true
+                } label: {
                     Text("Edit profile")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
@@ -57,6 +116,7 @@ struct ProfileView: View {
                         .background(Capsule().fill(Color.white.opacity(0.06)))
                         .overlay(Capsule().stroke(PT.stroke, lineWidth: 1))
                 }
+                .disabled(!profileLoaded)
                 .padding(.top, 6)
             }
             .padding(.horizontal, 16)
@@ -64,28 +124,39 @@ struct ProfileView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(profile.displayName)
+                    Text(profile.displayName.isEmpty ? "Player" : profile.displayName)
                         .font(.system(size: 28, weight: .bold))
                         .foregroundColor(.white)
+
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(PT.verified)
                 }
 
-                Text(profile.location.isEmpty
-                     ? profile.gamertag
-                     : "\(profile.gamertag) · \(profile.location)")
-                    .font(.system(size: 15))
-                    .foregroundColor(PT.textSecondary)
+                let subtitle = [profile.gamertag, profile.location].filter { !$0.isEmpty }
+                if !subtitle.isEmpty {
+                    Text(subtitle.joined(separator: " · "))
+                        .font(.system(size: 15))
+                        .foregroundColor(PT.textSecondary)
+                }
+
+                StatusBadgeView(status: activityStatus)
+                    .padding(.top, 2)
 
                 if profile.bio.isEmpty {
-                    Button { showEdit = true } label: {
+                    Button {
+                        showEdit = true
+                    } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "plus").font(.system(size: 11, weight: .bold))
-                            Text("Add a bio").font(.system(size: 12, weight: .semibold))
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .bold))
+
+                            Text("Add a bio")
+                                .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundColor(PT.accent)
                     }
+                    .disabled(!profileLoaded)
                     .padding(.top, 4)
                 } else {
                     Text(profile.bio)
@@ -97,49 +168,55 @@ struct ProfileView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
 
+            if !profile.showcaseBadges.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(profile.showcaseBadges, id: \.self) { badge in
+                            Label(badge, systemImage: "medal")
+                                .font(.caption)
+                                .foregroundStyle(profile.theme.tint)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+
             statsRow
                 .padding(16)
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .ptCard(radius: 28)
+        .ptCard(radius: 28, stroke: profile.theme.tint.opacity(0.45))
     }
 
     private var statsRow: some View {
         HStack(spacing: 0) {
-            NavigationLink {
-                FriendsListView()
-            } label: {
-                statCell("3", "Friends")
-            }
-            .buttonStyle(.plain)
-
+            statCell("3", "Friends")
             Rectangle().fill(PT.stroke).frame(width: 1)
-
-            NavigationLink {
-                FriendsListView()
-            } label: {
-                statCell("5", "Followers")
-            }
-            .buttonStyle(.plain)
-
+            statCell("5", "Followers")
             Rectangle().fill(PT.stroke).frame(width: 1)
-
-            NavigationLink {
-                FriendsListView()
-            } label: {
-                statCell("3", "Following")
-            }
-            .buttonStyle(.plain)
+            statCell("3", "Following")
         }
         .frame(height: 58)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PT.stroke, lineWidth: 1))
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(PT.stroke, lineWidth: 1)
+        )
     }
 
     private func statCell(_ value: String, _ label: String) -> some View {
         VStack(spacing: 3) {
-            Text(value).font(.system(size: 18, weight: .bold)).foregroundColor(.white)
-            Text(label).font(.system(size: 11, weight: .semibold)).foregroundColor(PT.textSecondary)
+            Text(value)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundColor(.white)
+
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(PT.textSecondary)
         }
         .frame(maxWidth: .infinity)
     }
@@ -155,53 +232,162 @@ struct ProfileView: View {
                 NavigationLink {
                     DiscoverView()
                 } label: {
-                    overviewRow("books.vertical", Color(red: 0.55, green: 0.50, blue: 0.98),
-                                "Game library", "4 connected games")
+                    overviewRow(
+                        "books.vertical",
+                        Color(red: 0.55, green: 0.50, blue: 0.98),
+                        "Game library",
+                        "4 connected games"
+                    )
                 }
                 .buttonStyle(.plain)
 
                 divider
 
                 NavigationLink {
-                    CollectionsView()
+                    RewardsView()
                 } label: {
-                    overviewRow("gift", Color(red: 0.98, green: 0.68, blue: 0.35),
-                                "Rewards & collections", "2 unclaimed items")
+                    overviewRow(
+                        "gift",
+                        Color(red: 0.98, green: 0.68, blue: 0.35),
+                        "Rewards & collections",
+                        "\(dropStore.points.formatted()) SP"
+                    )
                 }
                 .buttonStyle(.plain)
 
                 divider
 
-                overviewRow("checkmark.shield", Color(red: 0.55, green: 0.75, blue: 0.95),
-                            "Screen-Time Guardian", "4h 12m this week")
+                NavigationLink {
+                    ActivityStatusView(selectedStatus: $activityStatus)
+                } label: {
+                    overviewRow(
+                        "circle.lefthalf.filled",
+                        Color(red: 0, green: 245/255, blue: 212/255),
+                        "Activity status",
+                        activityStatus.rawValue
+                    )
+                }
+                .buttonStyle(.plain)
 
                 divider
 
-                overviewRow("gearshape", Color(red: 0.30, green: 0.80, blue: 0.90),
-                            "Host & Admin tools", "Tournaments, announcements, and moderation")
+                overviewRow(
+                    "checkmark.shield",
+                    Color(red: 0.55, green: 0.75, blue: 0.95),
+                    "Screen-Time Guardian",
+                    "Manage your daily gaming limit below"
+                )
+
+                divider
+
+                overviewRow(
+                    "gearshape",
+                    Color(red: 0.30, green: 0.80, blue: 0.90),
+                    "Host & Admin tools",
+                    "Tournaments, announcements, and moderation"
+                )
             }
             .ptCard(radius: 20)
         }
     }
 
     private var divider: some View {
-        Rectangle().fill(PT.stroke).frame(height: 1)
+        Rectangle()
+            .fill(PT.stroke)
+            .frame(height: 1)
     }
 
-    private func overviewRow(_ icon: String, _ tint: Color, _ title: String, _ subtitle: String) -> some View {
+    private func overviewRow(
+        _ icon: String,
+        _ tint: Color,
+        _ title: String,
+        _ subtitle: String
+    ) -> some View {
         HStack(spacing: 14) {
             PTIconTile(systemName: icon, tint: tint)
+
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
-                Text(subtitle).font(.system(size: 11)).foregroundColor(PT.textSecondary)
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
             }
+
             Spacer()
+
             Image(systemName: "chevron.right")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(PT.textSecondary)
         }
         .padding(.horizontal, 14)
         .frame(height: 62)
+    }
+
+    // MARK: Screen-Time Guardian
+    private var screenTimeGuardian: some View {
+        VStack(alignment: .leading, spacing: 16) {
+
+            HStack(spacing: 10) {
+                Image(systemName: "clock.fill")
+                    .foregroundColor(PT.accent)
+
+                Text("Screen-Time Guardian")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+
+            Text("Manage your gaming time and build healthy habits.")
+                .font(.system(size: 12))
+                .foregroundColor(PT.textSecondary)
+
+            HStack {
+                Text("Daily Screen-Time Limit")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white)
+
+                Spacer()
+
+                Text("\(dailyLimit, specifier: "%.1f") hours")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(PT.accent)
+            }
+
+            Slider(
+                value: $dailyLimit,
+                in: 1...8,
+                step: 0.5
+            )
+            .tint(PT.accent)
+
+            divider
+
+            Toggle(isOn: $guardianEnabled) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Enable Guardian")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+
+                    Text("Receive reminders when you reach your limit.")
+                        .font(.system(size: 11))
+                        .foregroundColor(PT.textSecondary)
+                }
+            }
+            .tint(PT.accent)
+
+            HStack(spacing: 8) {
+                Image(systemName: "info.circle.fill")
+                    .foregroundColor(PT.accent)
+
+                Text("Take breaks and enjoy a balanced gaming experience!")
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+            }
+        }
+        .padding(16)
+        .ptCard(radius: 20)
     }
 
     // MARK: Favorite games
@@ -212,37 +398,35 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             HStack(spacing: 12) {
-                NavigationLink {
-                    DiscoverView()
-                } label: {
-                    Text("RL")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 54, height: 66)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(LinearGradient(
-                                    colors: [Color(red: 0.16, green: 0.32, blue: 0.85),
-                                             Color(red: 0.11, green: 0.20, blue: 0.58)],
-                                    startPoint: .top, endPoint: .bottom))
-                        )
-                }
-                .buttonStyle(.plain)
+                Text("RL")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 54, height: 66)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.16, green: 0.32, blue: 0.85),
+                                        Color(red: 0.11, green: 0.20, blue: 0.58)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    )
 
-                NavigationLink {
-                    DiscoverView()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundColor(.white.opacity(0.8))
-                        .frame(width: 54, height: 66)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.25),
-                                              style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                        )
-                }
-                .buttonStyle(.plain)
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundColor(.white.opacity(0.8))
+                    .frame(width: 54, height: 66)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                Color.white.opacity(0.25),
+                                style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                            )
+                    )
             }
         }
     }
@@ -250,11 +434,17 @@ struct ProfileView: View {
 
 // MARK: - Edit profile
 struct EditProfileView: View {
-    @Binding var profile: ProfileData
-    @State private var draft: ProfileData
+    @Binding var profile: UserProfileModel
+    @State private var draft: UserProfileModel
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var bannerItem: PhotosPickerItem?
+    @State private var uploadedAvatarURL: String?
+    @State private var uploadedBannerURL: String?
+    @State private var isSaving = false
+    @State private var saveError: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(profile: Binding<ProfileData>) {
+    init(profile: Binding<UserProfileModel>) {
         _profile = profile
         _draft = State(initialValue: profile.wrappedValue)
     }
@@ -262,22 +452,59 @@ struct EditProfileView: View {
     var body: some View {
         ZStack {
             PTBackground()
+
             VStack(spacing: 0) {
-                PTHeader(caption: "Customize your card", title: "Edit profile") { dismiss() }
+                PTHeader(caption: "Customize your card", title: "Edit profile") {
+                    if !isSaving { dismiss() }
+                }
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
                         banner
                         photo
+
                         VStack(spacing: 18) {
                             PTField(label: "Display name", text: $draft.displayName)
                             PTField(label: "Gamertag", text: $draft.gamertag)
                             bioField
                             PTField(label: "Location", text: $draft.location)
                             privateRow
-                            PTPrimaryButton(title: "Save changes") {
-                                profile = draft
-                                dismiss()
+
+                            Picker("Card theme", selection: $draft.theme) {
+                                ForEach(ProfileTheme.allCases) { theme in
+                                    Text(theme.rawValue).tag(theme)
+                                }
+                            }
+                            .tint(draft.theme.tint)
+
+                            if !draft.badges.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Showcase badges")
+                                        .foregroundStyle(PT.textSecondary)
+                                    ForEach(draft.badges, id: \.self) { badge in
+                                        Toggle(badge, isOn: Binding(
+                                            get: { draft.showcaseBadges.contains(badge) },
+                                            set: { selected in
+                                                if selected {
+                                                    draft.showcaseBadges.append(badge)
+                                                } else {
+                                                    draft.showcaseBadges.removeAll { $0 == badge }
+                                                }
+                                            }
+                                        ))
+                                        .tint(draft.theme.tint)
+                                    }
+                                }
+                            }
+
+                            if let saveError {
+                                Text(saveError)
+                                    .foregroundStyle(PT.danger)
+                                    .accessibilityAddTraits(.updatesFrequently)
+                            }
+
+                            PTPrimaryButton(title: isSaving ? "Saving…" : "Save changes") {
+                                Task { await save() }
                             }
                             .padding(.top, 4)
                         }
@@ -287,8 +514,11 @@ struct EditProfileView: View {
                     .padding(.top, 20)
                     .padding(.bottom, 40)
                 }
+                .disabled(isSaving)
             }
         }
+        .onChange(of: avatarItem) { _, _ in uploadedAvatarURL = nil }
+        .onChange(of: bannerItem) { _, _ in uploadedBannerURL = nil }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -296,16 +526,25 @@ struct EditProfileView: View {
 
     private var banner: some View {
         ZStack(alignment: .bottomTrailing) {
-            PTBanner(showLines: false)
-            Button { } label: {
+            ProfilePhoto(url: uploadedBannerURL ?? draft.bannerURL) {
+                PTBanner(showLines: false)
+            }
+
+            PhotosPicker(selection: $bannerItem, matching: .images) {
                 HStack(spacing: 6) {
-                    Image(systemName: "photo.badge.plus").font(.system(size: 12, weight: .semibold))
-                    Text("Change banner").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 12, weight: .semibold))
+
+                    Text(bannerItem == nil ? "Change banner" : "Banner selected")
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.black.opacity(0.65)))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.black.opacity(0.65))
+                )
             }
             .padding(12)
         }
@@ -315,16 +554,62 @@ struct EditProfileView: View {
 
     private var photo: some View {
         VStack(spacing: 10) {
-            PTAvatar(size: 88)
-            Button { } label: {
+            ProfilePhoto(url: uploadedAvatarURL ?? draft.avatarURL) {
+                PTAvatar(size: 88)
+            }
+            .frame(width: 88, height: 88)
+            .clipShape(Circle())
+
+            PhotosPicker(selection: $avatarItem, matching: .images) {
                 HStack(spacing: 6) {
-                    Image(systemName: "photo").font(.system(size: 12, weight: .semibold))
-                    Text("Change photo").font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "photo")
+                        .font(.system(size: 12, weight: .semibold))
+
+                    Text(avatarItem == nil ? "Change photo" : "Photo selected")
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundColor(PT.accent)
             }
         }
         .padding(.top, 18)
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            saveError = "Enter a display name."
+            return
+        }
+
+        isSaving = true
+        saveError = nil
+        defer { isSaving = false }
+        do {
+            if let avatarItem, uploadedAvatarURL == nil {
+                uploadedAvatarURL = try await upload(avatarItem)
+            }
+            if let bannerItem, uploadedBannerURL == nil {
+                uploadedBannerURL = try await upload(bannerItem)
+            }
+            draft.displayName = name
+            try await ProfileAndTournamentService.shared.saveProfile(
+                draft, avatarURL: uploadedAvatarURL, bannerURL: uploadedBannerURL
+            )
+            draft.avatarURL = uploadedAvatarURL ?? draft.avatarURL
+            draft.bannerURL = uploadedBannerURL ?? draft.bannerURL
+            profile = draft
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+
+    private func upload(_ item: PhotosPickerItem) async throws -> String {
+        guard let data = try await item.loadTransferable(type: Data.self) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try await CloudinaryService.shared.uploadProfileImage(data)
     }
 
     private var bioField: some View {
@@ -342,10 +627,18 @@ struct EditProfileView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(height: 92)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PT.field))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PT.stroke, lineWidth: 1))
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(PT.field)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(PT.stroke, lineWidth: 1)
+                    )
                     .onChange(of: draft.bio) { _, newValue in
-                        if newValue.count > 120 { draft.bio = String(newValue.prefix(120)) }
+                        if newValue.count > 120 {
+                            draft.bio = String(newValue.prefix(120))
+                        }
                     }
 
                 Text("\(draft.bio.count)/120")
@@ -358,24 +651,62 @@ struct EditProfileView: View {
 
     private var privateRow: some View {
         HStack(spacing: 12) {
-            PTIconTile(systemName: "person.2", tint: Color(red: 0.55, green: 0.50, blue: 0.98))
+            PTIconTile(
+                systemName: "person.2",
+                tint: Color(red: 0.55, green: 0.50, blue: 0.98)
+            )
+
             VStack(alignment: .leading, spacing: 3) {
                 Text("Private profile")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
-                Text(draft.isPrivate
-                     ? "Only approved followers can view your profile."
-                     : "Anyone can view your profile and public posts.")
+
+                Text("Profile visibility preference")
                     .font(.system(size: 10))
                     .foregroundColor(PT.textSecondary)
             }
+
             Spacer()
+
             Toggle("", isOn: $draft.isPrivate)
                 .labelsHidden()
                 .tint(PT.accent)
         }
         .padding(12)
         .ptCard(radius: 18)
+    }
+}
+
+private struct ProfilePhoto<Placeholder: View>: View {
+    let url: String?
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    var body: some View {
+        if let url, let imageURL = URL(string: url) {
+            Color.clear
+                .overlay {
+                    AsyncImage(url: imageURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            placeholder()
+                        }
+                    }
+                }
+                .clipped()
+        } else {
+            placeholder()
+        }
+    }
+}
+
+private extension ProfileTheme {
+    var tint: Color {
+        switch self {
+        case .obsidian: PT.accent
+        case .violet: .purple
+        case .aqua: .mint
+        }
     }
 }
 
@@ -396,8 +727,14 @@ struct PTField: View {
                 .foregroundColor(.white)
                 .padding(.horizontal, 14)
                 .frame(height: 44)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PT.field))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(PT.stroke, lineWidth: 1))
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(PT.field)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(PT.stroke, lineWidth: 1)
+                )
         }
     }
 }

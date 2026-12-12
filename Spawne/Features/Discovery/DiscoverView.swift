@@ -1,5 +1,6 @@
-
 import SwiftUI
+import FirebaseFirestore
+import FirebaseAuth
 
 struct DiscoverView: View {
 
@@ -16,6 +17,15 @@ struct DiscoverView: View {
     @State private var selectedTab = "All games"
     @State private var showPlatforms = false
 
+    // MARK: Firebase states
+
+    @State private var games: [Game] = []
+    @State private var userId: String?
+    @State private var listener: ListenerRegistration?
+    @State private var isLoading = true
+    @State private var savingGameIds: Set<String> = []
+    @State private var errorMessage = ""
+
     let tabs = ["All games", "Favorites", "Recently played"]
 
     let platforms = [
@@ -28,52 +38,32 @@ struct DiscoverView: View {
     // MARK: Game model
 
     struct Game: Identifiable {
-        var id: String { name }
 
+        let id: String
         let name: String
         let initials: String
         let status: String
         let hours: Int
-        let colors: [Color]
         var favorite: Bool
+        let lastPlayed: Date?
+
+        // Game cover colors
+
+        var colors: [Color] {
+            switch initials {
+            case "VAL":
+                return [.pink, .red, .purple]
+            case "OW":
+                return [.yellow, .orange]
+            case "FN":
+                return [.purple, .blue, .cyan]
+            case "RL":
+                return [.blue, .indigo]
+            default:
+                return [.purple, .blue]
+            }
+        }
     }
-
-    // Sample game data
-
-    @State private var games = [
-        Game(
-            name: "Valorant",
-            initials: "VAL",
-            status: "Playing now",
-            hours: 42,
-            colors: [.pink, .red, .purple],
-            favorite: true
-        ),
-        Game(
-            name: "Overwatch 2",
-            initials: "OW",
-            status: "18h played",
-            hours: 18,
-            colors: [.yellow, .orange],
-            favorite: true
-        ),
-        Game(
-            name: "Fortnite",
-            initials: "FN",
-            status: "11h played",
-            hours: 11,
-            colors: [.purple, .blue, .cyan],
-            favorite: false
-        ),
-        Game(
-            name: "Rocket League",
-            initials: "RL",
-            status: "8h played",
-            hours: 8,
-            colors: [.blue, .indigo],
-            favorite: true
-        )
-    ]
 
     // MARK: Search and filtering
 
@@ -92,6 +82,23 @@ struct DiscoverView: View {
         return searchedGames
     }
 
+    var recentlyPlayedGames: [Game] {
+        searchedGames
+            .filter { $0.lastPlayed != nil }
+            .sorted {
+                ($0.lastPlayed ?? .distantPast) >
+                ($1.lastPlayed ?? .distantPast)
+            }
+    }
+
+    var visibleGamesAreEmpty: Bool {
+        if selectedTab == "Recently played" {
+            return recentlyPlayedGames.isEmpty
+        }
+
+        return filteredGames.isEmpty
+    }
+
     // MARK: Main Game Library screen
 
     var body: some View {
@@ -101,6 +108,7 @@ struct DiscoverView: View {
                 // Page heading
 
                 VStack(alignment: .leading, spacing: 5) {
+
                     Text("\(games.count) CONNECTED GAMES")
                         .font(.caption)
                         .tracking(2)
@@ -150,9 +158,11 @@ struct DiscoverView: View {
 
                 HStack(spacing: 4) {
                     ForEach(tabs, id: \.self) { tab in
+
                         Button {
                             selectedTab = tab
                         } label: {
+
                             Text(tab)
                                 .font(.caption)
                                 .fontWeight(.semibold)
@@ -173,72 +183,115 @@ struct DiscoverView: View {
                 .background(cardColor)
                 .cornerRadius(14)
 
-                // Two-column game grid
+                // Firebase error message
 
-                if selectedTab != "Recently played" {
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible()),
-                            GridItem(.flexible())
-                        ],
-                        spacing: 20
-                    ) {
-                        ForEach(filteredGames) { game in
-                            gameCard(game: game)
+                if !errorMessage.isEmpty {
+
+                    VStack(alignment: .leading, spacing: 10) {
+
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundColor(.red)
+
+                        Button("Retry") {
+                            Task {
+                                await loadGames()
+                            }
                         }
+                        .font(.caption)
+                        .foregroundColor(mint)
+                        .disabled(isLoading)
                     }
                 }
 
-                // Recently played section
+                // Firebase loading indicator
 
-                if selectedTab != "Favorites" &&
-                    !searchedGames.isEmpty {
+                if isLoading {
 
-                    VStack(alignment: .leading, spacing: 16) {
-
-                        Text("Recently played")
-                            .font(.title2)
-                            .fontWeight(.bold)
-
-                        ForEach(searchedGames) { game in
-                            recentlyPlayedRow(game: game)
-                        }
-                    }
-                    .padding(.top, 8)
-                }
-
-                // Empty results message
-
-                if filteredGames.isEmpty {
                     VStack(spacing: 12) {
 
-                        Image(systemName:
-                            selectedTab == "Favorites"
-                            ? "heart" : "magnifyingglass"
-                        )
-                        .font(.system(size: 35))
-                        .foregroundColor(.gray)
+                        ProgressView()
+                            .tint(mint)
 
-                        Text(
-                            selectedTab == "Favorites" &&
-                            searchText.isEmpty
-                            ? "No favorite games yet"
-                            : "No games found"
-                        )
-                        .font(.headline)
-
-                        Text(
-                            selectedTab == "Favorites" &&
-                            searchText.isEmpty
-                            ? "Tap the heart on a game to add it to your favorites."
-                            : "Try searching for another game."
-                        )
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                        .multilineTextAlignment(.center)
+                        Text("Loading games...")
+                            .font(.caption)
+                            .foregroundColor(.gray)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(30)
+
+                } else {
+
+                    // Two-column game grid
+
+                    if selectedTab != "Recently played" {
+
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible()),
+                                GridItem(.flexible())
+                            ],
+                            spacing: 20
+                        ) {
+                            ForEach(filteredGames) { game in
+                                gameCard(game: game)
+                            }
+                        }
+                    }
+
+                    // Recently played section
+
+                    if selectedTab != "Favorites" &&
+                        !recentlyPlayedGames.isEmpty {
+
+                        VStack(alignment: .leading, spacing: 16) {
+
+                            Text("Recently played")
+                                .font(.title2)
+                                .fontWeight(.bold)
+
+                            ForEach(recentlyPlayedGames) { game in
+                                recentlyPlayedRow(game: game)
+                            }
+                        }
+                        .padding(.top, 8)
+                    }
+
+                    // Empty results message
+
+                    if visibleGamesAreEmpty &&
+                        errorMessage.isEmpty {
+
+                        VStack(spacing: 12) {
+
+                            Image(systemName:
+                                selectedTab == "Favorites"
+                                ? "heart" : "magnifyingglass"
+                            )
+                            .font(.system(size: 35))
+                            .foregroundColor(.gray)
+
+                            Text(
+                                selectedTab == "Favorites" &&
+                                searchText.isEmpty
+                                ? "No favorite games yet"
+                                : "No games found"
+                            )
+                            .font(.headline)
+
+                            Text(
+                                selectedTab == "Favorites" &&
+                                searchText.isEmpty
+                                ? "Tap the heart on a game to add it to your favorites."
+                                : "Try searching for another game."
+                            )
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                            .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(30)
+                    }
                 }
             }
             .padding(20)
@@ -246,17 +299,272 @@ struct DiscoverView: View {
         .foregroundColor(.white)
         .background(background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+
+        // Load games when screen opens
+
+        .task {
+            await loadGames()
+        }
+
+        // Stop Firebase listener when leaving
+
+        .onDisappear {
+            listener?.remove()
+            listener = nil
+        }
+    }
+
+    // MARK: Firebase - Load game library
+
+    @MainActor
+    private func loadGames() async {
+
+        listener?.remove()
+        listener = nil
+
+        isLoading = true
+        errorMessage = ""
+        userId = nil
+        games = []
+
+        defer {
+            isLoading = false
+        }
+
+        do {
+
+            let uid = try await AuthService.shared
+                .signInIfNeeded()
+
+            let database = Firestore.firestore()
+
+            let snapshot = try await database
+                .collection("games")
+                .whereField("userId", isEqualTo: uid)
+                .getDocuments(source: .server)
+
+            // Create sample games for an empty library
+
+            if snapshot.documents.isEmpty {
+                try await createInitialGames(userId: uid)
+            }
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            userId = uid
+
+            startGamesListener(userId: uid)
+
+            print("Game library connected to Firebase")
+
+        } catch {
+
+            errorMessage =
+                "Unable to load games: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Firebase - Create initial game documents
+
+    @MainActor
+    private func createInitialGames(
+        userId: String
+    ) async throws {
+
+        let database = Firestore.firestore()
+
+        let initialGames: [[String: Any]] = [
+
+            [
+                "name": "Valorant",
+                "initials": "VAL",
+                "status": "Playing now",
+                "hours": 42,
+                "favorite": true,
+                "lastPlayed": Timestamp(date: Date())
+            ],
+
+            [
+                "name": "Overwatch 2",
+                "initials": "OW",
+                "status": "18h played",
+                "hours": 18,
+                "favorite": true,
+                "lastPlayed": Timestamp(
+                    date: Date().addingTimeInterval(-86400)
+                )
+            ],
+
+            [
+                "name": "Fortnite",
+                "initials": "FN",
+                "status": "11h played",
+                "hours": 11,
+                "favorite": false,
+                "lastPlayed": Timestamp(
+                    date: Date().addingTimeInterval(-172800)
+                )
+            ],
+
+            [
+                "name": "Rocket League",
+                "initials": "RL",
+                "status": "8h played",
+                "hours": 8,
+                "favorite": true,
+                "lastPlayed": Timestamp(
+                    date: Date().addingTimeInterval(-259200)
+                )
+            ]
+        ]
+
+        let batch = database.batch()
+
+        for game in initialGames {
+
+            guard let initials = game["initials"] as? String else {
+                continue
+            }
+
+            let documentId = "\(userId)_\(initials)"
+
+            var gameData = game
+
+            gameData["userId"] = userId
+            gameData["createdAt"] = FieldValue.serverTimestamp()
+
+            let reference = database
+                .collection("games")
+                .document(documentId)
+
+            batch.setData(gameData, forDocument: reference)
+        }
+
+        try await batch.commit()
+
+        print("Initial game documents created")
+    }
+
+    // MARK: Firebase - Real-time game listener
+
+    @MainActor
+    private func startGamesListener(userId: String) {
+
+        listener?.remove()
+
+        listener = Firestore.firestore()
+            .collection("games")
+            .whereField("userId", isEqualTo: userId)
+            .addSnapshotListener { snapshot, error in
+
+                if let error = error {
+
+                    let message = error.localizedDescription
+
+                    Task { @MainActor in
+                        errorMessage = message
+                    }
+
+                    return
+                }
+
+                guard let snapshot = snapshot else {
+                    return
+                }
+
+                let loadedGames: [Game] =
+                    snapshot.documents.compactMap { document in
+
+                        let data = document.data()
+
+                        guard let name = data["name"] as? String,
+                              let initials = data["initials"] as? String
+                        else {
+                            return nil
+                        }
+
+                        return Game(
+                            id: document.documentID,
+                            name: name,
+                            initials: initials,
+                            status: data["status"] as? String ?? "",
+                            hours: data["hours"] as? Int ?? 0,
+                            favorite: data["favorite"] as? Bool ?? false,
+                            lastPlayed: (data["lastPlayed"] as? Timestamp)?
+                                .dateValue()
+                        )
+                    }
+
+                Task { @MainActor in
+
+                    games = loadedGames.sorted {
+                        ($0.lastPlayed ?? .distantPast) >
+                        ($1.lastPlayed ?? .distantPast)
+                    }
+                }
+            }
+    }
+
+    // MARK: Firebase - Update favorites
+
+    @MainActor
+    private func toggleFavorite(game: Game) async {
+
+        guard let uid = userId,
+              Auth.auth().currentUser?.uid == uid,
+              !savingGameIds.contains(game.id)
+        else {
+            return
+        }
+
+        savingGameIds.insert(game.id)
+        errorMessage = ""
+
+        defer {
+            savingGameIds.remove(game.id)
+        }
+
+        do {
+
+            let newFavoriteValue = !game.favorite
+
+            try await Firestore.firestore()
+                .collection("games")
+                .document(game.id)
+                .updateData([
+                    "favorite": newFavoriteValue,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ])
+
+            if let index = games.firstIndex(where: {
+                $0.id == game.id
+            }) {
+                games[index].favorite = newFavoriteValue
+            }
+
+            print("Favorite updated: \(game.name)")
+
+        } catch {
+
+            errorMessage =
+                "Unable to update favorite: \(error.localizedDescription)"
+        }
     }
 
     // MARK: Expandable platform section
 
     var platformSection: some View {
+
         VStack(spacing: 12) {
 
             Button {
+
                 withAnimation(.easeInOut) {
                     showPlatforms.toggle()
                 }
+
             } label: {
 
                 HStack(spacing: 12) {
@@ -290,8 +598,6 @@ struct DiscoverView: View {
             }
             .buttonStyle(.plain)
 
-            // Platform options
-
             if showPlatforms {
 
                 ForEach(platforms, id: \.self) { platform in
@@ -311,7 +617,7 @@ struct DiscoverView: View {
 
                         Spacer()
 
-                        // UI placeholder for future integration
+                        // Future platform integration
 
                         Text("Connect")
                             .font(.caption)
@@ -350,6 +656,7 @@ struct DiscoverView: View {
                     )
                     .frame(height: 145)
                     .overlay {
+
                         VStack(spacing: 12) {
 
                             Image(systemName: "gamecontroller")
@@ -361,14 +668,12 @@ struct DiscoverView: View {
                         }
                     }
 
-                // Clickable favorite heart
+                // Firebase favorite button
 
                 Button {
 
-                    if let index = games.firstIndex(where: {
-                        $0.id == game.id
-                    }) {
-                        games[index].favorite.toggle()
+                    Task {
+                        await toggleFavorite(game: game)
                     }
 
                 } label: {
@@ -386,6 +691,7 @@ struct DiscoverView: View {
                     .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .disabled(savingGameIds.contains(game.id))
                 .accessibilityLabel(
                     game.favorite
                     ? "Remove from favorites"
@@ -405,6 +711,7 @@ struct DiscoverView: View {
             HStack(spacing: 5) {
 
                 if game.status == "Playing now" {
+
                     Circle()
                         .fill(mint)
                         .frame(width: 7, height: 7)
@@ -436,6 +743,7 @@ struct DiscoverView: View {
                 )
                 .frame(width: 52, height: 58)
                 .overlay {
+
                     Text(game.initials)
                         .font(.caption)
                         .fontWeight(.bold)
@@ -463,11 +771,3 @@ struct DiscoverView: View {
         .cornerRadius(14)
     }
 }
-
-// MARK: Xcode Preview
-
-#Preview {
-    DiscoverView()
-}
-
-

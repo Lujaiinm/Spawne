@@ -7,11 +7,8 @@ struct PlayHubView: View {
         case gameLibrary, dailyDrop, rewards, bracket
     }
 
-    private let onOpen: ((Destination) -> Void)?
-
-    init(onOpen: ((Destination) -> Void)? = nil) {
-        self.onOpen = onOpen
-    }
+    @Binding var selectedTab: Int
+    @State private var activeDestination: Destination?
 
     private let service = LobbyService()
     @State private var rooms: [PartyLobby] = []
@@ -23,6 +20,7 @@ struct PlayHubView: View {
     @State private var loading = true
     @State private var lobbyError: String?
     @State private var mutedRoomID: String?
+    @ObservedObject private var dropStore = DropStore.shared
     @State private var showingLobbies = false
     @State private var showingCreateLobby = false
     @State private var search = ""
@@ -33,7 +31,6 @@ struct PlayHubView: View {
     @State private var region = ""
     @State private var newCategory = "Casual"
     @State private var capacity = 5
-    @State private var feedback: String?
 
     private var lobbies: [PartyLobby] { rooms }
     private var selectedLobby: PartyLobby? { lobbies.first { $0.id == selectedLobbyID } }
@@ -58,9 +55,22 @@ struct PlayHubView: View {
     }
 
     var body: some View {
-        NavigationStack { hub }
-            .onAppear { startListening() }
-            .onDisappear { stopListening() }
+        NavigationStack {
+            hub.navigationDestination(item: $activeDestination) { destination in
+                switch destination {
+                case .gameLibrary:
+                    DiscoverView()
+                case .dailyDrop:
+                    DailyDropView()
+                case .rewards:
+                    RewardsView()
+                case .bracket:
+                    TournamentView(selectedTab: $selectedTab)
+                }
+            }
+        }
+        .onAppear { startListening() }
+        .onDisappear { stopListening() }
     }
 
     private var hub: some View {
@@ -86,17 +96,17 @@ struct PlayHubView: View {
 
             LazyVGrid(columns: columns, spacing: 10) {
                 tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
-                    open(.gameLibrary, title: "Game library")
+                    activeDestination = .gameLibrary
                 }
                 tile("Find a lobby", loading ? "Loading lobbies" : "\(lobbies.count) available", icon: "person.2", color: .cyan) {
                     selectedLobbyID = nil
                     showingLobbies = true
                 }
-                tile("Daily drop", "7 day streak", icon: "bolt", color: accent) {
-                    open(.dailyDrop, title: "Daily drop")
+                tile("Daily drop", "Streak: \(dropStore.streakCount) \(dropStore.streakCount == 1 ? "day" : "days")", icon: "bolt", color: accent) {
+                    activeDestination = .dailyDrop
                 }
-                tile("Rewards", "2 items ready", icon: "gift", color: .orange) {
-                    open(.rewards, title: "Rewards")
+                tile("Rewards", "\(dropStore.points.formatted()) SP", icon: "gift", color: .orange) {
+                    activeDestination = .rewards
                 }
             }
 
@@ -104,14 +114,14 @@ struct PlayHubView: View {
                 Text("This week").font(.headline)
                 Spacer()
                 Button("View bracket ›") {
-                    open(.bracket, title: "Tournament bracket")
+                    activeDestination = .bracket
                 }
                 .font(.subheadline.bold())
                 .tint(accent)
             }
 
             Button {
-                open(.bracket, title: "Gulf Clash Championship")
+                activeDestination = .bracket
             } label: {
                 line("Gulf Clash Championship", "Qualifiers · Fri, 8:00 PM",
                      icon: "trophy", trailing: "REGISTERED", color: .orange)
@@ -163,15 +173,6 @@ struct PlayHubView: View {
                 }
             }
             .sheet(isPresented: $showingCreateLobby) { createLobbyForm }
-        }
-
-        .alert("Play Hub", isPresented: Binding(
-            get: { feedback != nil },
-            set: { if !$0 { feedback = nil } }
-        )) {
-            Button("OK", role: .cancel) { feedback = nil }
-        } message: {
-            Text(feedback ?? "")
         }
     }
 
@@ -470,7 +471,7 @@ struct PlayHubView: View {
 
     private func recent(_ name: String, hours: String, color: Color) -> some View {
         Button {
-            open(.gameLibrary, title: "Game library")
+            activeDestination = .gameLibrary
         } label: {
             line(name, hours, icon: "gamecontroller", trailing: "›", color: color)
         }
@@ -494,13 +495,5 @@ struct PlayHubView: View {
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .environment(\.colorScheme, .dark)
-    }
-
-    private func open(_ destination: Destination, title: String) {
-        if let onOpen {
-            onOpen(destination)
-        } else {
-            feedback = "\(title) opens through the shared app navigation."
-        }
     }
 }
