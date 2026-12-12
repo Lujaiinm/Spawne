@@ -1,11 +1,6 @@
-//
-//  PlayHubView.swift
-//  Spawne
-//
-//  Created by Lujain Saleh on 29/11/2026.
-// Editted By aesha Janahi on dec 3
-
 import SwiftUI
+import FirebaseAuth
+import FirebaseFirestore
 
 struct PlayHubView: View {
     enum Destination {
@@ -18,32 +13,34 @@ struct PlayHubView: View {
         self.onOpen = onOpen
     }
 
-    private struct Lobby: Identifiable {
-        let name: String
-        let game: String
-        let category: String
-        let region: String
-        let members: Int
-        let capacity: Int
-
-        var id: String { name }
-    }
-
-    private let lobbies = [
-        Lobby(name: "Squad Zero", game: "Valorant", category: "Competitive", region: "MENA", members: 4, capacity: 5),
-        Lobby(name: "Late Night Queue", game: "Valorant", category: "Casual", region: "EU Central", members: 3, capacity: 5),
-        Lobby(name: "Ranked Duos", game: "Rocket League", category: "Competitive", region: "MENA", members: 1, capacity: 2),
-        Lobby(name: "Weekend Stack", game: "Overwatch 2", category: "Casual", region: "MENA", members: 3, capacity: 5)
-    ]
-
+    private let service = LobbyService()
+    @State private var rooms: [PartyLobby] = []
+    @State private var uid: String?
+    @State private var authHandle: AuthStateDidChangeListenerHandle?
+    @State private var liveRooms: ListenerRegistration?
+    @State private var session = UUID()
+    @State private var busy = false
+    @State private var loading = true
+    @State private var lobbyError: String?
+    @State private var mutedRoomID: String?
     @State private var showingLobbies = false
+    @State private var showingCreateLobby = false
     @State private var search = ""
     @State private var category = "All"
-    @State private var selectedLobby: Lobby?
-    @State private var joinedLobbyID: String?
-    @State private var isReady = false
-    @State private var voiceMuted = false
+    @State private var selectedLobbyID: String?
+    @State private var name = ""
+    @State private var game = ""
+    @State private var region = ""
+    @State private var newCategory = "Casual"
+    @State private var capacity = 5
     @State private var feedback: String?
+
+    private var lobbies: [PartyLobby] { rooms }
+    private var selectedLobby: PartyLobby? { lobbies.first { $0.id == selectedLobbyID } }
+    private var joinedLobbyID: String? {
+        guard let uid else { return nil }
+        return lobbies.first { $0.members[uid] != nil }?.id
+    }
 
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
@@ -51,7 +48,7 @@ struct PlayHubView: View {
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 
-    private var filteredLobbies: [Lobby] {
+    private var filteredLobbies: [PartyLobby] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return lobbies.filter { lobby in
             (category == "All" || lobby.category == category) &&
@@ -61,6 +58,12 @@ struct PlayHubView: View {
     }
 
     var body: some View {
+        NavigationStack { hub }
+            .onAppear { startListening() }
+            .onDisappear { stopListening() }
+    }
+
+    private var hub: some View {
         page {
             hero
 
@@ -71,11 +74,10 @@ struct PlayHubView: View {
                     Image(systemName: "person.2").foregroundStyle(.purple)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Enter the Gaming Majlis").font(.subheadline.bold())
-                        Text("8 friends talking now · Arabic + English")
+                        Text("Browse community rooms and join the chat")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("LIVE").font(.caption2.bold()).foregroundStyle(.purple)
                 }
                 .padding(14)
                 .background(.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
@@ -86,8 +88,8 @@ struct PlayHubView: View {
                 tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
                     open(.gameLibrary, title: "Game library")
                 }
-                tile("Find a lobby", "26 open near you", icon: "person.2", color: .cyan) {
-                    selectedLobby = nil
+                tile("Find a lobby", loading ? "Loading lobbies" : "\(lobbies.count) available", icon: "person.2", color: .cyan) {
+                    selectedLobbyID = nil
                     showingLobbies = true
                 }
                 tile("Daily drop", "7 day streak", icon: "bolt", color: accent) {
@@ -131,8 +133,8 @@ struct PlayHubView: View {
             page {
                 HStack(spacing: 12) {
                     Button {
-                        if selectedLobby != nil {
-                            selectedLobby = nil
+                        if selectedLobbyID != nil {
+                            selectedLobbyID = nil
                         } else {
                             showingLobbies = false
                         }
@@ -150,13 +152,19 @@ struct PlayHubView: View {
                     )
                 }
 
+                if let error = lobbyError {
+                    Text(error).foregroundStyle(.secondary)
+                    Button("Retry") { connectRooms(Auth.auth().currentUser?.uid) }
+                }
                 if let selectedLobby {
                     lobbyDetail(selectedLobby)
                 } else {
                     lobbyList
                 }
             }
+            .sheet(isPresented: $showingCreateLobby) { createLobbyForm }
         }
+
         .alert("Play Hub", isPresented: Binding(
             get: { feedback != nil },
             set: { if !$0 { feedback = nil } }
@@ -169,14 +177,14 @@ struct PlayHubView: View {
 
     private var hero: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("●  3 FRIENDS PLAYING")
+            Text("PARTY LOBBIES")
                 .font(.caption2.bold()).tracking(1)
                 .foregroundStyle(accent)
             Text("Ready up?").font(.largeTitle.bold())
-            Text("Your Valorant squad has one open slot.")
+            Text("Find a squad for your next game.")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.84))
-            Button("Join squad ›") {
-                selectedLobby = lobbies.first
+            Button("Find a lobby ›") {
+                selectedLobbyID = joinedLobbyID
                 showingLobbies = true
             }
             .buttonStyle(.borderedProminent)
@@ -220,19 +228,31 @@ struct PlayHubView: View {
             }
             .pickerStyle(.segmented)
 
-            if filteredLobbies.isEmpty {
+            if loading {
+                ProgressView("Loading lobbies")
+            } else if uid == nil {
+                Text("Sign in to create or join a lobby.").foregroundStyle(.secondary)
+            } else {
+                Button("Create lobby") {
+                    showingCreateLobby = true
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(joinedLobbyID != nil || busy)
+            }
+
+            if !loading && uid != nil && filteredLobbies.isEmpty {
                 Text("No matching lobbies.").foregroundStyle(.secondary)
             }
 
             ForEach(filteredLobbies) { lobby in
                 Button {
-                    selectedLobby = lobby
+                    selectedLobbyID = lobby.id
                 } label: {
                     line(
                         lobby.name,
                         "\(lobby.game) · \(lobby.category) · \(lobby.region)",
                         icon: "person.2",
-                        trailing: joinedLobbyID == lobby.id ? "JOINED" : "\(lobby.members)/\(lobby.capacity)",
+                        trailing: joinedLobbyID == lobby.id ? "JOINED" : "\(lobby.members.count)/\(lobby.capacity)",
                         color: .cyan
                     )
                 }
@@ -241,44 +261,85 @@ struct PlayHubView: View {
         }
     }
 
-    private func lobbyDetail(_ lobby: Lobby) -> some View {
-        let joined = joinedLobbyID == lobby.id
-        let squad = lobby.name == "Squad Zero"
-            ? [("Nova", "Party leader"), ("Zayed", "Ready"), ("Maya", "Ready"), ("Omar", "Choosing agent")]
-            : (0..<lobby.members).map { index in
-                ("Player \(index + 1)", index == 0 ? "Party leader" : "Ready")
+    private func startListening() {
+        guard authHandle == nil else { return }
+        authHandle = Auth.auth().addStateDidChangeListener { _, user in
+            let id = user?.uid
+            Task { @MainActor in
+                guard authHandle != nil, Auth.auth().currentUser?.uid == id else { return }
+                connectRooms(id)
             }
+        }
+    }
+
+    private func stopListening() {
+        if let authHandle { Auth.auth().removeStateDidChangeListener(authHandle) }
+        authHandle = nil
+        connectRooms(nil)
+    }
+
+    private func connectRooms(_ id: String?) {
+        liveRooms?.remove()
+        liveRooms = nil
+        session = UUID()
+        let token = session
+        if uid != id {
+            selectedLobbyID = nil
+            mutedRoomID = nil
+            showingCreateLobby = false
+        }
+        uid = id
+        rooms = []
+        busy = false
+        loading = id != nil
+        lobbyError = nil
+        guard id != nil else { return }
+        liveRooms = service.listenToLobbies { result in
+            Task { @MainActor in
+                guard session == token else { return }
+                loading = false
+                switch result {
+                case .success(let latest): rooms = latest
+                case .failure(let error): lobbyError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var playerName: String {
+        Auth.auth().currentUser?.displayName ?? ""
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy, let uid, Auth.auth().currentUser?.uid == uid else { return }
+        busy = true
+        lobbyError = nil
+        let token = session
+        Task { @MainActor in
+            defer { if session == token { busy = false } }
+            do { try await action() }
+            catch { if session == token { lobbyError = error.localizedDescription } }
+        }
+    }
+
+    private func lobbyDetail(_ lobby: PartyLobby) -> some View {
+        let me = uid.flatMap { lobby.members[$0] }
+        let ready = me?.isReady == true
 
         return VStack(alignment: .leading, spacing: 10) {
-            if joined {
-                Button {
-                    voiceMuted.toggle()
-                } label: {
-                    line(
-                        voiceMuted ? "Voice muted" : "Voice connected",
-                        voiceMuted ? "Tap the microphone to unmute" : "Tap the microphone to mute",
-                        icon: voiceMuted ? "mic.slash" : "mic",
-                        trailing: voiceMuted ? "MUTED" : "LIVE",
-                        color: .green
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Text("Team · \(lobby.members + (joined ? 1 : 0))/\(lobby.capacity)")
+            Text("Team · \(lobby.members.count)/\(lobby.capacity)")
                 .font(.headline).padding(.top, 8)
 
-            ForEach(squad.indices, id: \.self) { index in
-                line(squad[index].0, squad[index].1, icon: "person.crop.circle",
-                     trailing: squad[index].1 == "Choosing agent" ? "◷" : "≋", color: accent)
+            ForEach(lobby.members.keys.sorted(), id: \.self) { memberID in
+                if let member = lobby.members[memberID] {
+                    let role = memberID == lobby.ownerUID ? "Party leader · " : ""
+                    line(memberID == uid ? "You" : member.name,
+                         role + (member.isReady ? "Ready" : "In lobby"),
+                         icon: "person.crop.circle", trailing: "", color: accent)
+                }
             }
 
-            if joined {
-                line("You", isReady ? "Ready" : "In lobby",
-                     icon: "person.crop.circle", trailing: "", color: accent)
-            }
-
-            ForEach(0..<max(0, lobby.capacity - lobby.members - (joined ? 1 : 0)), id: \.self) { _ in
+            ForEach(0..<max(0, lobby.capacity - lobby.members.count), id: \.self) { _ in
                 line("Open slot", "Available to join", icon: "plus", trailing: "", color: .gray)
             }
 
@@ -286,26 +347,79 @@ struct PlayHubView: View {
                 .font(.footnote).foregroundStyle(.secondary)
                 .padding(.vertical, 6)
 
-            if joined {
-                Button(isReady ? "Cancel ready" : "Ready up") { isReady.toggle() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(accent)
-
-                Button("Leave lobby", role: .destructive) {
-                    joinedLobbyID = nil
-                    isReady = false
-                    voiceMuted = false
+            if me != nil {
+                Button(mutedRoomID == lobby.id ? "Clear mute status" : "Set mute status") {
+                    mutedRoomID = mutedRoomID == lobby.id ? nil : lobby.id
                 }
                 .buttonStyle(.bordered)
-            } else {
-                Button("Join lobby") {
-                    joinedLobbyID = lobby.id
-                    isReady = false
-                    voiceMuted = false
+                Button(ready ? "Cancel ready" : "Ready up") {
+                    guard let id = lobby.id else { return }
+                    perform { try await service.setReady(lobbyID: id, isReady: !ready) }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(accent)
+
+                Button("Leave lobby", role: .destructive) {
+                    guard let id = lobby.id else { return }
+                    perform {
+                        try await service.leaveLobby(id: id)
+                        if selectedLobbyID == id { selectedLobbyID = nil }
+                        mutedRoomID = nil
+                    }
+                }
+                    .buttonStyle(.bordered)
+            } else {
+                Button(lobby.members.count >= lobby.capacity ? "Lobby full" : "Join lobby") {
+                    guard let id = lobby.id else { return }
+                    perform { try await service.joinLobby(id: id, playerName: playerName) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accent)
+                .disabled(joinedLobbyID != nil || lobby.members.count >= lobby.capacity)
             }
+        }
+        .disabled(busy || uid == nil)
+    }
+
+    private var createLobbyForm: some View {
+        NavigationStack {
+            Form {
+                TextField("Lobby name", text: $name)
+                TextField("Game", text: $game)
+                TextField("Region", text: $region)
+                Picker("Category", selection: $newCategory) {
+                    Text("Casual").tag("Casual")
+                    Text("Competitive").tag("Competitive")
+                }
+                Stepper("Capacity: \(capacity)", value: $capacity, in: 2...12)
+                if let error = lobbyError {
+                    Text(error).foregroundStyle(.secondary)
+                }
+                Button("Create and join") {
+                    perform {
+                        let id = try await service.createLobby(
+                            name: name, game: game, category: newCategory, region: region,
+                            capacity: capacity, playerName: playerName
+                        )
+                        selectedLobbyID = id
+                        showingCreateLobby = false
+                        name = ""
+                        game = ""
+                        region = ""
+                    }
+                }
+                .disabled(busy || [name, game, region].contains {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })
+            }
+            .navigationTitle("Create lobby")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingCreateLobby = false }
+                        .disabled(busy)
+                }
+            }
+            .interactiveDismissDisabled(busy)
         }
     }
 

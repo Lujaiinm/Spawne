@@ -25,39 +25,29 @@ struct FriendsListView: View {
         case discover = "Discover"
     }
 
-    private struct Player: Identifiable {
-        let name: String
-        let handle: String
-        let activity: String
-        var isPlaying = false
-
-        var id: String { handle }
-    }
-
+    private typealias Player = FriendPlayer
+    @StateObject private var social = FriendsService()
     @State private var search = ""
     @State private var filter = Filter.friends
     @State private var feedback: String?
-    @State private var sentRequests: Set<String> = []
 
-    @State private var friends = [
-        Player(name: "Zayed", handle: "@zayed.exe", activity: "Valorant · Competitive", isPlaying: true),
-        Player(name: "Maya", handle: "@mayaplays", activity: "Overwatch 2 · Quick play", isPlaying: true),
-        Player(name: "Omar", handle: "@omarr", activity: "Online · 2m ago"),
-        Player(name: "Sara", handle: "@sara.gg", activity: "In menus"),
-        Player(name: "Lina", handle: "@linax", activity: "Online")
-    ]
+    private var friends: [Player] {
+        social.players.filter { social.connections[$0.id] == .friend }
+    }
 
-    @State private var requests = [
-        Player(name: "Hamad", handle: "@hamadplays", activity: "8 mutual friends"),
-        Player(name: "Reem", handle: "@reem.gg", activity: "5 mutual friends"),
-        Player(name: "Ali", handle: "@aliace", activity: "3 mutual friends")
-    ]
+    private var requests: [Player] {
+        social.players.filter { social.connections[$0.id] == .incoming }
+    }
 
-    private let discoveries = [
-        Player(name: "Khalid", handle: "@khalidfps", activity: "Valorant"),
-        Player(name: "Dana", handle: "@danapixel", activity: "Fortnite"),
-        Player(name: "Yusuf", handle: "@yusufrl", activity: "Rocket League")
-    ]
+    private var discoveries: [Player] {
+        social.players.filter {
+            social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing
+        }
+    }
+
+    private var sentRequests: Set<String> {
+        Set(social.connections.filter { $0.value == .outgoing }.keys)
+    }
 
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
@@ -119,6 +109,14 @@ struct FriendsListView: View {
             .padding(16)
             .frame(maxWidth: 580)
             .frame(maxWidth: .infinity)
+        }
+        .onAppear { social.start() }
+        .onDisappear { social.stop() }
+        .onChange(of: social.errorMessage) { message in
+            if let message {
+                feedback = message
+                social.errorMessage = nil
+            }
         }
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -206,7 +204,7 @@ struct FriendsListView: View {
 
             Menu {
                 Button("Remove friend", role: .destructive) {
-                    friends.removeAll { $0.id == player.id }
+                    Task { await social.change(.remove, for: player) }
                 }
             } label: {
                 Image(systemName: "person.fill.xmark")
@@ -217,15 +215,14 @@ struct FriendsListView: View {
 
         case .requests:
             Button("Accept") {
-                friends.append(Player(name: player.name, handle: player.handle, activity: "Online"))
-                requests.removeAll { $0.id == player.id }
+                Task { await social.change(.accept, for: player) }
             }
             .buttonStyle(.bordered)
             .tint(accent)
 
         case .discover:
             Button(sentRequests.contains(player.id) ? "Sent" : "Add") {
-                sentRequests.insert(player.id)
+                Task { await social.change(.send, for: player) }
             }
             .buttonStyle(.bordered)
             .tint(accent)

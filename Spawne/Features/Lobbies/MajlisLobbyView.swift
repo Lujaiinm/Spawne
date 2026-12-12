@@ -7,6 +7,8 @@
 //
 
 import SwiftUI
+import FirebaseAuth
+import FirebaseFirestore
 
 struct MajlisLobbyView: View {
     @Environment(\.dismiss) private var dismiss
@@ -16,58 +18,138 @@ struct MajlisLobbyView: View {
         let status: String
     }
 
-    private struct Room {
-        let name: String
-        let subtitle: String
-        let members: [Member]
-    }
-
-    private struct Message: Identifiable {
-        let id = UUID()
-        let author: String
-        let text: String
-    }
-
-    private let rooms = [
-        Room(name: "Gaming Majlis", subtitle: "8 speaking · Arabic + English", members: [
-            Member(name: "Zayed", status: "Speaking"),
-            Member(name: "Maya", status: "Listening"),
-            Member(name: "Omar", status: "Muted"),
-            Member(name: "Sara", status: "Listening")
-        ]),
-        Room(name: "Late Night Queue", subtitle: "5 speaking · Chill games", members: [
-            Member(name: "Lina", status: "Speaking"),
-            Member(name: "Omar", status: "Listening"),
-            Member(name: "Hamad", status: "Muted")
-        ]),
-        Room(name: "Bahrain Players", subtitle: "12 speaking · Local community", members: [
-            Member(name: "Sara", status: "Speaking"),
-            Member(name: "Lina", status: "Listening"),
-            Member(name: "Maya", status: "Listening")
-        ])
-    ]
-
+    private let service = MajlisService()
+    private let rooms = MajlisDestination.allCases
     @State private var selectedRoom = 0
-    @State private var isJoined = true
-    @State private var isMuted = false
-    @State private var handRaised = false
+    @State private var snapshots: [MajlisRoom] = []
+    @State private var uid: String?
+    @State private var authListener: AuthStateDidChangeListenerHandle?
+    @State private var roomListener: ListenerRegistration?
+    @State private var session = UUID()
+    @State private var busy = false
+    @State private var loaded = false
+    @State private var feedback: String?
     @State private var draft = ""
-    @State private var sentMessages: [Int: [Message]] = [:]
+    @State private var messages: [MajlisChatMessage] = []
+    @State private var chatListener: ListenerRegistration?
+    @State private var chatRoomID: String?
+    @State private var chatSession = UUID()
+    @State private var pendingText: String?
+    @State private var pendingID = UUID().uuidString
 
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
     private let violet = Color(red: 0.69, green: 0.57, blue: 1)
     private let accent = Color(red: 0.43, green: 0.66, blue: 1)
 
-    private var room: Room { rooms[selectedRoom] }
-
+    private var room: MajlisDestination { rooms[selectedRoom] }
+    private var members: [String: MajlisMember] {
+        snapshots.first { $0.id == room.rawValue }?.members ?? [:]
+    }
+    private var me: MajlisMember? { uid.flatMap { members[$0] } }
+    private var isJoined: Bool { me != nil }
+    private var isMuted: Bool { me?.isMuted == true }
+    private var handRaised: Bool { me?.handRaised == true }
     private var seatedMembers: [Member] {
-        var members = room.members
-        if isJoined {
-            let status = isMuted ? "Muted" : (handRaised ? "Hand raised" : "Listening")
-            members.append(Member(name: "You", status: status))
+        members.keys.sorted().compactMap { id in
+            guard let member = members[id] else { return nil }
+            var labels: [String] = []
+            if member.isMuted { labels.append("Muted") }
+            if member.handRaised { labels.append("Hand raised") }
+            return Member(name: id == uid ? "You" : member.name,
+                          status: labels.isEmpty ? "In room" : labels.joined(separator: " · "))
         }
-        return members
+    }
+
+    private func startListening() {
+        guard authListener == nil else { return }
+        authListener = Auth.auth().addStateDidChangeListener { _, user in
+            let id = user?.uid
+            Task { @MainActor in
+                guard authListener != nil, Auth.auth().currentUser?.uid == id else { return }
+                roomListener?.remove()
+                session = UUID()
+                let token = session
+                uid = id
+                snapshots = []
+                draft = ""
+                stopChat()
+                busy = false
+                loaded = false
+                guard id != nil else {
+                    feedback = "Open Social to sign in, then return to Majlis."
+                    return
+                }
+                feedback = nil
+                roomListener = service.listenToRooms { result in
+                    Task { @MainActor in
+                        guard token == session else { return }
+                        switch result {
+                        case .success(let rooms):
+                            snapshots = rooms
+                            loaded = true
+                            updateChat()
+                        case .failure(let error):
+                            loaded = false
+                            stopChat()
+                            feedback = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopListening() {
+        stopChat()
+        if let authListener { Auth.auth().removeStateDidChangeListener(authListener) }
+        authListener = nil
+        roomListener?.remove()
+        roomListener = nil
+        session = UUID()
+        loaded = false
+    }
+
+    private func stopChat() {
+        chatSession = UUID()
+        chatListener?.remove()
+        chatListener = nil
+        chatRoomID = nil
+        messages = []
+        pendingText = nil
+        draft = ""
+    }
+
+    private func updateChat() {
+        let next = loaded && isJoined ? room.rawValue : nil
+        guard next != chatRoomID else { return }
+        stopChat()
+        guard let next else { return }
+        chatRoomID = next
+        let token = chatSession
+        chatListener = service.listenToMessages(in: room) { result in
+            Task { @MainActor in
+                guard chatSession == token, isJoined, room.rawValue == next else { return }
+                switch result {
+                case .success(let latest): messages = latest
+                case .failure(let error):
+                    messages = []
+                    feedback = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard loaded, !busy, let uid, Auth.auth().currentUser?.uid == uid else { return }
+        let token = session
+        busy = true
+        feedback = nil
+        Task { @MainActor in
+            defer { if session == token { busy = false } }
+            do { try await action() }
+            catch { if session == token { feedback = error.localizedDescription } }
+        }
     }
 
     var body: some View {
@@ -75,7 +157,8 @@ struct MajlisLobbyView: View {
             VStack(alignment: .leading, spacing: 14) {
                 header
                 roomCard
-                controls
+                controls.disabled(!loaded || busy)
+                if let feedback { Text(feedback).font(.footnote).foregroundStyle(.secondary) }
 
                 Text("Explore rooms").font(.headline).padding(.top, 12)
                 ForEach(rooms.indices, id: \.self) { index in
@@ -88,6 +171,8 @@ struct MajlisLobbyView: View {
             .frame(maxWidth: 580)
             .frame(maxWidth: .infinity)
         }
+        .onAppear { startListening() }
+        .onDisappear { stopListening() }
         .scrollDismissesKeyboard(.interactively)
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -121,7 +206,7 @@ struct MajlisLobbyView: View {
                 .background(violet.opacity(0.14), in: Capsule())
 
             Text(room.name).font(.title.bold())
-            Text(room.subtitle).font(.caption).foregroundStyle(.secondary)
+            Text("\(members.count)/6 seated · \(room.subtitle)").font(.caption).foregroundStyle(.secondary)
             Text("A relaxed space to talk games, culture, and tonight’s matches.")
                 .font(.footnote).foregroundStyle(.secondary)
 
@@ -168,7 +253,7 @@ struct MajlisLobbyView: View {
                     }
                     .frame(width: 36, height: 36)
                     .overlay(alignment: .bottomTrailing) {
-                        if member?.status == "Speaking" {
+                        if member?.status.contains("Hand raised") == true {
                             Circle().fill(accent).frame(width: 9, height: 9)
                         }
                     }
@@ -186,13 +271,17 @@ struct MajlisLobbyView: View {
     private var controls: some View {
         HStack(spacing: 8) {
             control(isMuted ? "Unmute" : "Mute", icon: isMuted ? "mic.slash" : "mic", color: accent) {
-                isMuted.toggle()
+                let destination = room
+                let enabled = !isMuted
+                perform { try await service.setControl(.isMuted, enabled: enabled, in: destination) }
             }
             .disabled(!isJoined)
             .opacity(isJoined ? 1 : 0.45)
 
             control(handRaised ? "Lower hand" : "Raise hand", icon: "hand.raised", color: violet) {
-                handRaised.toggle()
+                let destination = room
+                let enabled = !handRaised
+                perform { try await service.setControl(.handRaised, enabled: enabled, in: destination) }
             }
             .disabled(!isJoined)
             .opacity(isJoined ? 1 : 0.45)
@@ -200,10 +289,13 @@ struct MajlisLobbyView: View {
             control(isJoined ? "Leave" : "Join",
                     icon: isJoined ? "rectangle.portrait.and.arrow.right" : "person.badge.plus",
                     color: isJoined ? .pink : accent) {
-                isJoined.toggle()
-                isMuted = false
-                handRaised = false
-                draft = ""
+                let destination = room
+                if isJoined {
+                    perform { try await service.leave(destination) }
+                } else {
+                    let name = Auth.auth().currentUser?.displayName ?? ""
+                    perform { try await service.join(destination, playerName: name) }
+                }
             }
         }
     }
@@ -227,10 +319,8 @@ struct MajlisLobbyView: View {
         Button {
             if selectedRoom != index {
                 selectedRoom = index
-                isJoined = true
-                isMuted = false
-                handRaised = false
                 draft = ""
+                updateChat()
             }
         } label: {
             HStack(spacing: 12) {
@@ -240,8 +330,12 @@ struct MajlisLobbyView: View {
                     Text(rooms[index].subtitle).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if selectedRoom == index {
-                    Text(isJoined ? "JOINED" : "SELECTED")
+                if snapshots.contains(where: { snapshot in
+                    snapshot.id == rooms[index].rawValue && uid.map { snapshot.members[$0] != nil } == true
+                }) {
+                    Text("JOINED").font(.caption2.bold()).foregroundStyle(violet)
+                } else if selectedRoom == index {
+                    Text("SELECTED")
                         .font(.caption2.bold()).foregroundStyle(violet)
                 } else {
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -257,12 +351,13 @@ struct MajlisLobbyView: View {
     private var roomChat: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Room chat").font(.headline)
-            Text("\(room.members.first?.name ?? "Host"): Welcome to \(room.name)!")
+            Text("Welcome to \(room.name)!")
                 .font(.footnote)
 
-            ForEach(sentMessages[selectedRoom, default: []]) { message in
+            ForEach(messages) { message in
                 HStack(alignment: .top, spacing: 6) {
-                    Text(message.author).font(.footnote.bold()).foregroundStyle(accent)
+                    Text(message.senderID == uid ? "You" : message.senderName)
+                        .font(.footnote.bold()).foregroundStyle(accent)
                     Text(message.text).font(.footnote)
                 }
             }
@@ -278,7 +373,7 @@ struct MajlisLobbyView: View {
                     Image(systemName: "paperplane.fill")
                 }
                 .tint(accent)
-                .disabled(!isJoined || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!isJoined || !loaded || busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel("Send message")
             }
             .padding(10)
@@ -290,9 +385,21 @@ struct MajlisLobbyView: View {
 
     private func sendMessage() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isJoined, !text.isEmpty else { return }
-
-        sentMessages[selectedRoom, default: []].append(Message(author: "You", text: text))
-        draft = ""
+        guard loaded, isJoined, !busy, !text.isEmpty else { return }
+        let destination = room
+        let token = chatSession
+        if pendingText != text {
+            pendingText = text
+            pendingID = UUID().uuidString
+        }
+        let id = pendingID
+        perform {
+            try await service.sendMessage(text, id: id, in: destination)
+            guard chatSession == token else { return }
+            pendingText = nil
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
+                draft = ""
+            }
+        }
     }
 }
