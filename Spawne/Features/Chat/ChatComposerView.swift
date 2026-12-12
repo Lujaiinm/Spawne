@@ -29,10 +29,7 @@ struct ChatComposerView: View {
     @State private var error: String?
 
     private var visiblePlayers: [ChatMember] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return players.filter {
-            term.isEmpty || "\($0.name) \($0.handle)".localizedCaseInsensitiveContains(term)
-        }
+        players.filter { $0.matches(query) }
     }
 
     var body: some View {

@@ -69,6 +69,16 @@ struct ChatMember: Identifiable {
     var accent: Color {
         ChatPalette.accent(for: name)
     }
+
+    func matches(_ query: String) -> Bool {
+        func normalized(_ value: String) -> String {
+            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                .filter { $0.isLetter || $0.isNumber }
+        }
+
+        let term = normalized(query)
+        return term.isEmpty || normalized(name).contains(term) || normalized(handle).contains(term)
+    }
 }
 
 extension ChatThread {
@@ -188,17 +198,28 @@ struct MessagesView: View {
     @State private var selectedChat: ChatThread?
     @State private var showChat = false
     @State private var showNotifications = false
+    @State private var directoryPlayers: [ChatMember] = []
+    @State private var directoryLoading = false
+    @State private var directoryError: String?
+    @State private var openingPlayer = false
 
     // MARK: UI states
 
     @State private var query: String = ""
     @State private var toast: ToastData? = nil
 
+    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isSearching: Bool { !searchTerm.isEmpty }
+
     private var visibleChats: [ChatThread] {
-        guard let userId, !query.isEmpty else {
-            return chats
-        }
-        return chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(query) }
+        guard let userId, isSearching else { return chats }
+        return chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(searchTerm) }
+    }
+
+    private var matchingPlayers: [ChatMember] {
+        guard let userId else { return [] }
+        let currentRecipients = Set(visibleChats.filter { !$0.isGroup }.flatMap { $0.otherMemberIds(for: userId) })
+        return directoryPlayers.filter { !currentRecipients.contains($0.id) && $0.matches(searchTerm) }
     }
 
     var body: some View {
@@ -226,7 +247,12 @@ struct MessagesView: View {
                             Text(notificationError).font(.footnote).foregroundStyle(ChatPalette.muted)
                         }
 
-                        recentSection
+                        if !isSearching || isLoading || !visibleChats.isEmpty {
+                            recentSection
+                        }
+                        if isSearching {
+                            playerSearchResults
+                        }
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 12)
@@ -263,6 +289,9 @@ struct MessagesView: View {
         .toast($toast)
         .task {
             await loadInbox()
+        }
+        .task(id: isSearching) {
+            if isSearching { await loadDirectory() }
         }
         .onDisappear {
             stopListeners()
@@ -414,7 +443,7 @@ struct MessagesView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 18))
                 .foregroundColor(ChatPalette.muted)
-            TextField("", text: $query, prompt: Text("Search conversations").foregroundColor(ChatPalette.muted))
+            TextField("", text: $query, prompt: Text("Search chats or players").foregroundColor(ChatPalette.muted))
                 .font(.system(size: 17))
                 .foregroundColor(.white)
                 .autocorrectionDisabled()
@@ -427,6 +456,76 @@ struct MessagesView: View {
             RoundedRectangle(cornerRadius: 20)
                 .stroke(ChatPalette.border, lineWidth: 1)
         )
+    }
+
+    private var playerSearchResults: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Players")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(.white)
+
+            if directoryLoading {
+                ProgressView("Finding players")
+            } else {
+                ForEach(matchingPlayers) { player in
+                    Button {
+                        Task { await startDirectChat(with: player) }
+                    } label: {
+                        HStack(spacing: 12) {
+                            ChatAvatar(name: player.name, accent: player.accent, presence: nil, size: 40)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(player.name).foregroundStyle(.white)
+                                if !player.handle.isEmpty {
+                                    Text(player.handle).font(.caption).foregroundStyle(ChatPalette.muted)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "bubble.left").foregroundStyle(ChatPalette.accentText)
+                        }
+                        .padding(10)
+                        .background(ChatPalette.card, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(openingPlayer)
+                }
+                if let directoryError {
+                    Text(directoryError).font(.footnote).foregroundStyle(.red)
+                    Button("Retry player search") { Task { await loadDirectory() } }
+                } else if matchingPlayers.isEmpty, visibleChats.isEmpty {
+                    Text("No chats or players match your search.")
+                        .foregroundStyle(ChatPalette.muted)
+                }
+            }
+        }
+    }
+
+    private func loadDirectory() async {
+        directoryLoading = true
+        directoryError = nil
+        defer { directoryLoading = false }
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            let players = try await ChatService.shared.listPlayers(excluding: uid)
+            if !Task.isCancelled { directoryPlayers = players }
+        } catch {
+            if !Task.isCancelled { directoryError = error.localizedDescription }
+        }
+    }
+
+    private func startDirectChat(with player: ChatMember) async {
+        guard !openingPlayer else { return }
+        openingPlayer = true
+        directoryError = nil
+        defer { openingPlayer = false }
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            let chat = try await ChatService.shared.startChat(userId: uid, players: [player], groupName: nil)
+            userId = uid
+            selectedChat = chat
+            showChat = true
+        } catch {
+            directoryError = "Unable to start chat: \(error.localizedDescription)"
+        }
     }
 
     // MARK: Conversation list
