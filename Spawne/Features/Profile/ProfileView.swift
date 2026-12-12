@@ -1,18 +1,13 @@
 import SwiftUI
 import FirebaseFirestore
-import FirebaseAuth
-
-struct ProfileData {
-    var displayName = "Nova"
-    var gamertag = "@novaa"
-    var bio = ""
-    var location = "Bahrain"
-    var isPrivate = false
-}
+import PhotosUI
+import UIKit
 
 // MARK: - Profile
 struct ProfileView: View {
-    @State private var profile = ProfileData()
+    @State private var profile = UserProfileModel()
+    @State private var profileLoaded = false
+    @State private var profileError: String?
     @State private var showEdit = false
     @State private var activityStatus: PlayerActivityStatus = .online
 
@@ -31,6 +26,14 @@ struct ProfileView: View {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 28) {
                             playerCard
+                            if let profileError {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(profileError)
+                                        .foregroundColor(PT.danger)
+                                    Button("Retry") { Task { await loadProfile() } }
+                                        .tint(PT.accent)
+                                }
+                            }
                             playerOverview
                             screenTimeGuardian
                             favoriteGames
@@ -45,12 +48,21 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
             }
-            .task {
-                await loadActivityStatus()
-            }
+            .task { await loadActivityStatus() }
+            .task { await loadProfile() }
         }
     }
     
+    private func loadProfile() async {
+        profileError = nil
+        do {
+            profile = try await ProfileAndTournamentService.shared.loadProfile()
+            profileLoaded = true
+        } catch {
+            profileError = error.localizedDescription
+        }
+    }
+
     @MainActor
     private func loadActivityStatus() async {
         do {
@@ -77,12 +89,18 @@ struct ProfileView: View {
     // MARK: Player card
     private var playerCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PTBanner()
-                .frame(height: 120)
+            ProfilePhoto(url: profile.bannerURL) {
+                PTBanner()
+            }
+            .frame(height: 120)
 
             HStack(alignment: .top) {
-                PTAvatar(size: 88, showPlus: true)
-                    .offset(y: -44)
+                ProfilePhoto(url: profile.avatarURL) {
+                    PTAvatar(size: 88, showPlus: true)
+                }
+                .frame(width: 88, height: 88)
+                .clipShape(Circle())
+                .offset(y: -44)
 
                 Spacer()
 
@@ -97,6 +115,7 @@ struct ProfileView: View {
                         .background(Capsule().fill(Color.white.opacity(0.06)))
                         .overlay(Capsule().stroke(PT.stroke, lineWidth: 1))
                 }
+                .disabled(!profileLoaded)
                 .padding(.top, 6)
             }
             .padding(.horizontal, 16)
@@ -104,7 +123,7 @@ struct ProfileView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(profile.displayName)
+                    Text(profile.displayName.isEmpty ? "Player" : profile.displayName)
                         .font(.system(size: 28, weight: .bold))
                         .foregroundColor(.white)
 
@@ -113,11 +132,12 @@ struct ProfileView: View {
                         .foregroundColor(PT.verified)
                 }
 
-                Text(profile.location.isEmpty
-                     ? profile.gamertag
-                     : "\(profile.gamertag) · \(profile.location)")
-                    .font(.system(size: 15))
-                    .foregroundColor(PT.textSecondary)
+                let subtitle = [profile.gamertag, profile.location].filter { !$0.isEmpty }
+                if !subtitle.isEmpty {
+                    Text(subtitle.joined(separator: " · "))
+                        .font(.system(size: 15))
+                        .foregroundColor(PT.textSecondary)
+                }
 
                 StatusBadgeView(status: activityStatus)
                     .padding(.top, 2)
@@ -135,6 +155,7 @@ struct ProfileView: View {
                         }
                         .foregroundColor(PT.accent)
                     }
+                    .disabled(!profileLoaded)
                     .padding(.top, 4)
                 } else {
                     Text(profile.bio)
@@ -146,11 +167,25 @@ struct ProfileView: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
 
+            if !profile.showcaseBadges.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(profile.showcaseBadges, id: \.self) { badge in
+                            Label(badge, systemImage: "medal")
+                                .font(.caption)
+                                .foregroundStyle(profile.theme.tint)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+
             statsRow
                 .padding(16)
         }
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .ptCard(radius: 28)
+        .ptCard(radius: 28, stroke: profile.theme.tint.opacity(0.45))
     }
 
     private var statsRow: some View {
@@ -398,11 +433,17 @@ struct ProfileView: View {
 
 // MARK: - Edit profile
 struct EditProfileView: View {
-    @Binding var profile: ProfileData
-    @State private var draft: ProfileData
+    @Binding var profile: UserProfileModel
+    @State private var draft: UserProfileModel
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var bannerItem: PhotosPickerItem?
+    @State private var uploadedAvatarURL: String?
+    @State private var uploadedBannerURL: String?
+    @State private var isSaving = false
+    @State private var saveError: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(profile: Binding<ProfileData>) {
+    init(profile: Binding<UserProfileModel>) {
         _profile = profile
         _draft = State(initialValue: profile.wrappedValue)
     }
@@ -413,7 +454,7 @@ struct EditProfileView: View {
 
             VStack(spacing: 0) {
                 PTHeader(caption: "Customize your card", title: "Edit profile") {
-                    dismiss()
+                    if !isSaving { dismiss() }
                 }
 
                 ScrollView(showsIndicators: false) {
@@ -428,9 +469,41 @@ struct EditProfileView: View {
                             PTField(label: "Location", text: $draft.location)
                             privateRow
 
-                            PTPrimaryButton(title: "Save changes") {
-                                profile = draft
-                                dismiss()
+                            Picker("Card theme", selection: $draft.theme) {
+                                ForEach(ProfileTheme.allCases) { theme in
+                                    Text(theme.rawValue).tag(theme)
+                                }
+                            }
+                            .tint(draft.theme.tint)
+
+                            if !draft.badges.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("Showcase badges")
+                                        .foregroundStyle(PT.textSecondary)
+                                    ForEach(draft.badges, id: \.self) { badge in
+                                        Toggle(badge, isOn: Binding(
+                                            get: { draft.showcaseBadges.contains(badge) },
+                                            set: { selected in
+                                                if selected {
+                                                    draft.showcaseBadges.append(badge)
+                                                } else {
+                                                    draft.showcaseBadges.removeAll { $0 == badge }
+                                                }
+                                            }
+                                        ))
+                                        .tint(draft.theme.tint)
+                                    }
+                                }
+                            }
+
+                            if let saveError {
+                                Text(saveError)
+                                    .foregroundStyle(PT.danger)
+                                    .accessibilityAddTraits(.updatesFrequently)
+                            }
+
+                            PTPrimaryButton(title: isSaving ? "Saving…" : "Save changes") {
+                                Task { await save() }
                             }
                             .padding(.top, 4)
                         }
@@ -440,8 +513,11 @@ struct EditProfileView: View {
                     .padding(.top, 20)
                     .padding(.bottom, 40)
                 }
+                .disabled(isSaving)
             }
         }
+        .onChange(of: avatarItem) { _, _ in uploadedAvatarURL = nil }
+        .onChange(of: bannerItem) { _, _ in uploadedBannerURL = nil }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -449,14 +525,16 @@ struct EditProfileView: View {
 
     private var banner: some View {
         ZStack(alignment: .bottomTrailing) {
-            PTBanner(showLines: false)
+            ProfilePhoto(url: uploadedBannerURL ?? draft.bannerURL) {
+                PTBanner(showLines: false)
+            }
 
-            Button { } label: {
+            PhotosPicker(selection: $bannerItem, matching: .images) {
                 HStack(spacing: 6) {
                     Image(systemName: "photo.badge.plus")
                         .font(.system(size: 12, weight: .semibold))
 
-                    Text("Change banner")
+                    Text(bannerItem == nil ? "Change banner" : "Banner selected")
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(.white)
@@ -475,20 +553,62 @@ struct EditProfileView: View {
 
     private var photo: some View {
         VStack(spacing: 10) {
-            PTAvatar(size: 88)
+            ProfilePhoto(url: uploadedAvatarURL ?? draft.avatarURL) {
+                PTAvatar(size: 88)
+            }
+            .frame(width: 88, height: 88)
+            .clipShape(Circle())
 
-            Button { } label: {
+            PhotosPicker(selection: $avatarItem, matching: .images) {
                 HStack(spacing: 6) {
                     Image(systemName: "photo")
                         .font(.system(size: 12, weight: .semibold))
 
-                    Text("Change photo")
+                    Text(avatarItem == nil ? "Change photo" : "Photo selected")
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundColor(PT.accent)
             }
         }
         .padding(.top, 18)
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            saveError = "Enter a display name."
+            return
+        }
+
+        isSaving = true
+        saveError = nil
+        defer { isSaving = false }
+        do {
+            if let avatarItem, uploadedAvatarURL == nil {
+                uploadedAvatarURL = try await upload(avatarItem)
+            }
+            if let bannerItem, uploadedBannerURL == nil {
+                uploadedBannerURL = try await upload(bannerItem)
+            }
+            draft.displayName = name
+            try await ProfileAndTournamentService.shared.saveProfile(
+                draft, avatarURL: uploadedAvatarURL, bannerURL: uploadedBannerURL
+            )
+            draft.avatarURL = uploadedAvatarURL ?? draft.avatarURL
+            draft.bannerURL = uploadedBannerURL ?? draft.bannerURL
+            profile = draft
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
+        }
+    }
+
+    private func upload(_ item: PhotosPickerItem) async throws -> String {
+        guard let data = try await item.loadTransferable(type: Data.self) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try await CloudinaryService.shared.uploadProfileImage(data)
     }
 
     private var bioField: some View {
@@ -540,9 +660,7 @@ struct EditProfileView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
 
-                Text(draft.isPrivate
-                     ? "Only approved followers can view your profile."
-                     : "Anyone can view your profile and public posts.")
+                Text("Profile visibility preference")
                     .font(.system(size: 10))
                     .foregroundColor(PT.textSecondary)
             }
@@ -555,6 +673,39 @@ struct EditProfileView: View {
         }
         .padding(12)
         .ptCard(radius: 18)
+    }
+}
+
+private struct ProfilePhoto<Placeholder: View>: View {
+    let url: String?
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    var body: some View {
+        if let url, let imageURL = URL(string: url) {
+            Color.clear
+                .overlay {
+                    AsyncImage(url: imageURL) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            placeholder()
+                        }
+                    }
+                }
+                .clipped()
+        } else {
+            placeholder()
+        }
+    }
+}
+
+private extension ProfileTheme {
+    var tint: Color {
+        switch self {
+        case .obsidian: PT.accent
+        case .violet: .purple
+        case .aqua: .mint
+        }
     }
 }
 
