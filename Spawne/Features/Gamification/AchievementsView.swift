@@ -142,7 +142,7 @@ struct AchievementsView: View {
             progressBar(value: unlockedCount, goal: achievements.count, tint: gold)
 
             HStack {
-                Label("Best streak: \(store.bestStreakCount) days", systemImage: "flame.fill")
+                Label("Best streak: \(store.bestStreakCount) \(store.bestStreakCount == 1 ? "day" : "days")", systemImage: "flame.fill")
                 Spacer()
                 Text("\(store.points) SP")
             }
@@ -166,7 +166,7 @@ struct AchievementsView: View {
                 .stroke(store.theme.accentColor.opacity(0.35), lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(unlockedCount) of \(achievements.count) achievements unlocked. Best streak \(store.bestStreakCount) days.")
+        .accessibilityLabel("\(unlockedCount) of \(achievements.count) achievements unlocked. Best streak \(store.bestStreakCount) \(store.bestStreakCount == 1 ? "day" : "days").")
     }
 
     // MARK: Filters

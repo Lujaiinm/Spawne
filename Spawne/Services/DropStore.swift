@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import FirebaseAuth
@@ -100,7 +101,7 @@ extension Color {
 
 // MARK: - Store errors
 
-enum DropStoreError: LocalizedError {
+nonisolated enum DropStoreError: LocalizedError {
     case notReady
     case alreadyPlayed
     case insufficientPoints
@@ -202,7 +203,7 @@ final class DropStore: ObservableObject {
         defer { isLoading = false }
 
         do {
-            let userReference = try await ensureUserDocument()
+            let userReference = try await userDocument()
             let snapshot = try await userReference.getDocument()
             apply(snapshot.data() ?? [:])
 
@@ -229,61 +230,9 @@ final class DropStore: ObservableObject {
         }
     }
 
-    private func ensureUserDocument() async throws -> DocumentReference {
+    private func userDocument() async throws -> DocumentReference {
         let uid = try await AuthService.shared.signInIfNeeded()
-        let reference = database.collection("users").document(uid)
-        let snapshot = try await reference.getDocument()
-
-        guard snapshot.exists else {
-            try await reference.setData([
-                "streakCount": 0,
-                "bestStreakCount": 0,
-                "lastStreakDate": "",
-                "points": 0,
-                "claimedRewards": [RewardCatalog.defaultThemeID],
-                "equippedCosmetics": ["theme": RewardCatalog.defaultThemeID],
-                "dailyDropLastPlayedDate": "",
-                "dailyDropSelectedAnswer": -1,
-                "dailyDropWasCorrect": false,
-                "createdAt": FieldValue.serverTimestamp(),
-                "updatedAt": FieldValue.serverTimestamp()
-            ])
-            return reference
-        }
-
-        let data = snapshot.data() ?? [:]
-        var missingFields: [String: Any] = [:]
-
-        if data["streakCount"] == nil { missingFields["streakCount"] = 0 }
-        if data["bestStreakCount"] == nil { missingFields["bestStreakCount"] = 0 }
-        if data["lastStreakDate"] == nil { missingFields["lastStreakDate"] = "" }
-        if data["points"] == nil { missingFields["points"] = 0 }
-        if data["claimedRewards"] == nil {
-            missingFields["claimedRewards"] = [RewardCatalog.defaultThemeID]
-        }
-        if !(data["equippedCosmetics"] is [String: Any]) {
-            missingFields["equippedCosmetics"] = ["theme": RewardCatalog.defaultThemeID]
-        }
-        if data["dailyDropLastPlayedDate"] == nil { missingFields["dailyDropLastPlayedDate"] = "" }
-        if data["dailyDropSelectedAnswer"] == nil { missingFields["dailyDropSelectedAnswer"] = -1 }
-        if data["dailyDropWasCorrect"] == nil { missingFields["dailyDropWasCorrect"] = false }
-
-        if !missingFields.isEmpty {
-            missingFields["updatedAt"] = FieldValue.serverTimestamp()
-            try await reference.setData(missingFields, merge: true)
-        }
-
-        if let cosmetics = data["equippedCosmetics"] as? [String: Any], cosmetics["theme"] == nil {
-            try await reference.updateData(["equippedCosmetics.theme": RewardCatalog.defaultThemeID])
-        }
-
-        if let owned = data["claimedRewards"] as? [String], !owned.contains(RewardCatalog.defaultThemeID) {
-            try await reference.updateData([
-                "claimedRewards": FieldValue.arrayUnion([RewardCatalog.defaultThemeID])
-            ])
-        }
-
-        return reference
+        return database.collection("users").document(uid)
     }
 
     private func apply(_ data: [String: Any]) {
@@ -319,19 +268,19 @@ final class DropStore: ObservableObject {
     /// a correct answer also awards 50 SP. A missed calendar day resets the current streak to 1.
     func submitDailyAnswer(selectedAnswer: Int, correctAnswer: Int) async throws {
         guard isReady else { throw DropStoreError.notReady }
-        guard !hasPlayedToday else { throw DropStoreError.alreadyPlayed }
+        guard !hasPlayedToday, !isSubmitting else { throw DropStoreError.alreadyPlayed }
 
         isSubmitting = true
         defer { isSubmitting = false }
 
-        let reference = try await ensureUserDocument()
+        let reference = try await userDocument()
         let now = Date()
         let today = Self.dayKey(for: now)
         let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
         let yesterday = Self.dayKey(for: yesterdayDate)
         let isCorrect = selectedAnswer == correctAnswer
 
-        let result = try await database.runTransaction { transaction, errorPointer -> Any? in
+        let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
             do {
                 let snapshot = try transaction.getDocument(reference)
                 let data = snapshot.data() ?? [:]
@@ -404,14 +353,16 @@ final class DropStore: ObservableObject {
             throw DropStoreError.invalidReward
         }
 
-        let reference = try await ensureUserDocument()
-        let result = try await database.runTransaction { transaction, errorPointer -> Any? in
+        let reference = try await userDocument()
+        let rewardID = catalogReward.id
+        let rewardCost = catalogReward.cost
+        let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
             do {
                 let snapshot = try transaction.getDocument(reference)
                 let data = snapshot.data() ?? [:]
                 var owned = data["claimedRewards"] as? [String] ?? [RewardCatalog.defaultThemeID]
 
-                if owned.contains(reward.id) {
+                if owned.contains(rewardID) {
                     errorPointer?.pointee = DropStoreError.alreadyOwned as NSError
                     return nil
                 }
@@ -419,13 +370,13 @@ final class DropStore: ObservableObject {
                 let currentPoints = data["points"] as? Int ?? 0
                 guard let remainingPoints = GamificationRules.balanceAfterPurchase(
                     currentPoints: currentPoints,
-                    rewardCost: catalogReward.cost
+                    rewardCost: rewardCost
                 ) else {
                     errorPointer?.pointee = DropStoreError.insufficientPoints as NSError
                     return nil
                 }
 
-                owned.append(reward.id)
+                owned.append(rewardID)
 
                 transaction.setData([
                     "points": remainingPoints,
@@ -461,11 +412,11 @@ final class DropStore: ObservableObject {
             throw DropStoreError.invalidReward
         }
 
-        let reference = try await ensureUserDocument()
-        try await reference.updateData([
-            "equippedCosmetics.theme": reward.id,
+        let reference = try await userDocument()
+        try await reference.setData([
+            "equippedCosmetics": ["theme": reward.id],
             "updatedAt": FieldValue.serverTimestamp()
-        ])
+        ], merge: true)
 
         // Update immediately; the Firestore listener also confirms this value.
         equippedThemeID = reward.id

@@ -2,7 +2,7 @@ import Foundation
 
 /// Pure business rules for streak progression and the Spawne Points balance.
 /// Kept separate from Firebase so the rules can be tested without a network connection.
-enum GamificationRules {
+nonisolated enum GamificationRules {
     static func nextStreakCount(
         currentStreak: Int,
         lastStreakDate: String?,

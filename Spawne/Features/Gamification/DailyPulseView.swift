@@ -97,10 +97,10 @@ struct DailyDropView: View {
                         .font(.system(size: 9, weight: .bold))
                         .tracking(1.2)
                         .foregroundColor(flame.opacity(0.9))
-                    Text("\(store.streakCount) days")
+                    Text("\(store.streakCount) \(store.streakCount == 1 ? "day" : "days")")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundColor(.white)
-                    Text("Best: \(store.bestStreakCount) days")
+                    Text("Best: \(store.bestStreakCount) \(store.bestStreakCount == 1 ? "day" : "days")")
                         .font(.system(size: 10))
                         .foregroundColor(PT.textSecondary)
                 }
