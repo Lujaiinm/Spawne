@@ -36,6 +36,7 @@ struct PlayHubView: View {
         Lobby(name: "Weekend Stack", game: "Overwatch 2", category: "Casual", region: "MENA", members: 3, capacity: 5)
     ]
 
+    @ObservedObject private var dropStore = DropStore.shared
     @State private var showingLobbies = false
     @State private var search = ""
     @State private var category = "All"
@@ -90,10 +91,10 @@ struct PlayHubView: View {
                     selectedLobby = nil
                     showingLobbies = true
                 }
-                tile("Daily drop", "7 day streak", icon: "bolt", color: accent) {
+                tile("Daily drop", "Streak: \(dropStore.streakCount) \(dropStore.streakCount == 1 ? "day" : "days")", icon: "bolt", color: accent) {
                     open(.dailyDrop, title: "Daily drop")
                 }
-                tile("Rewards", "2 items ready", icon: "gift", color: .orange) {
+                tile("Rewards", "\(dropStore.points.formatted()) SP", icon: "gift", color: .orange) {
                     open(.rewards, title: "Rewards")
                 }
             }
