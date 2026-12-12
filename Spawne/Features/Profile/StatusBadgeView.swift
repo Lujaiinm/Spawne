@@ -6,6 +6,8 @@
 //
 
 import SwiftUI
+import FirebaseFirestore
+import FirebaseAuth
 
 // MARK: Activity status options
 
@@ -83,7 +85,18 @@ struct StatusBadgeView: View {
 // MARK: Activity status selection screen
 
 struct ActivityStatusView: View {
+
     @Binding var selectedStatus: PlayerActivityStatus
+
+    // Firebase state
+
+    @State private var listener: ListenerRegistration?
+    @State private var userId: String?
+    @State private var isLoading = true
+    @State private var isSaving = false
+    @State private var errorMessage = ""
+
+    // App theme colors
 
     let background = Color(
         red: 14/255,
@@ -131,6 +144,29 @@ struct ActivityStatusView: View {
 
                 profileCard
 
+                // Firebase loading and saving indicators
+
+                if isLoading || isSaving {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(mint)
+
+                        Text(isLoading
+                             ? "Loading status..."
+                             : "Saving status...")
+                            .font(.caption)
+                            .foregroundColor(.gray)
+                    }
+                }
+
+                // Firebase error message
+
+                if !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+
                 // Status selection heading
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -154,6 +190,7 @@ struct ActivityStatusView: View {
                         statusRow(status: status)
                     }
                 }
+                .disabled(isLoading || isSaving || userId == nil)
 
                 // Information card
 
@@ -177,6 +214,152 @@ struct ActivityStatusView: View {
         .foregroundColor(.white)
         .background(background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+
+        // Load status when the screen opens
+
+        .task {
+            await loadStatus()
+        }
+
+        // Remove listener when leaving the screen
+
+        .onDisappear {
+            listener?.remove()
+            listener = nil
+        }
+    }
+
+    // MARK: Firebase - Load saved status
+
+    @MainActor
+    private func loadStatus() async {
+
+        isLoading = true
+        errorMessage = ""
+        userId = nil
+
+        defer {
+            isLoading = false
+        }
+
+        do {
+            let uid = try await AuthService.shared
+                .signInIfNeeded()
+
+            let reference = Firestore.firestore()
+                .collection("users")
+                .document(uid)
+
+            let document = try await reference.getDocument()
+
+            if let savedStatus = document.data()?["status"] as? String,
+               let activityStatus = PlayerActivityStatus(
+                    rawValue: savedStatus
+               ) {
+
+                selectedStatus = activityStatus
+
+            } else {
+
+                // Create initial status if none exists
+
+                try await reference.setData([
+                    "status": selectedStatus.rawValue,
+                    "statusUpdatedAt": FieldValue.serverTimestamp()
+                ], merge: true)
+            }
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            userId = uid
+
+            startStatusListener(userId: uid)
+
+            print("Activity status loaded successfully")
+
+        } catch {
+            errorMessage = "Unable to load status: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Firebase - Save selected status
+
+    @MainActor
+    private func saveStatus(
+        _ status: PlayerActivityStatus
+    ) async {
+
+        guard let uid = userId,
+              Auth.auth().currentUser?.uid == uid,
+              !isSaving else {
+            return
+        }
+
+        isSaving = true
+        errorMessage = ""
+
+        defer {
+            isSaving = false
+        }
+
+        do {
+            try await Firestore.firestore()
+                .collection("users")
+                .document(uid)
+                .setData([
+                    "status": status.rawValue,
+                    "statusUpdatedAt": FieldValue.serverTimestamp()
+                ], merge: true)
+
+            withAnimation(.easeInOut(duration: 0.2)) {
+                selectedStatus = status
+            }
+
+            print("Status saved: \(status.rawValue)")
+
+        } catch {
+            errorMessage = "Unable to save status: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Firebase - Real-time status listener
+
+    @MainActor
+    private func startStatusListener(userId: String) {
+
+        listener?.remove()
+
+        listener = Firestore.firestore()
+            .collection("users")
+            .document(userId)
+            .addSnapshotListener { snapshot, error in
+
+                if let error = error {
+                    let message = error.localizedDescription
+
+                    Task { @MainActor in
+                        errorMessage = message
+                    }
+
+                    return
+                }
+
+                guard let snapshot = snapshot,
+                      !snapshot.metadata.hasPendingWrites,
+                      let data = snapshot.data(),
+                      let savedStatus = data["status"] as? String,
+                      let activityStatus = PlayerActivityStatus(
+                        rawValue: savedStatus
+                      ) else {
+                    return
+                }
+
+                Task { @MainActor in
+                    selectedStatus = activityStatus
+                }
+            }
     }
 
     // MARK: Player profile card
@@ -233,8 +416,8 @@ struct ActivityStatusView: View {
 
         Button {
 
-            withAnimation(.easeInOut(duration: 0.2)) {
-                selectedStatus = status
+            Task {
+                await saveStatus(status)
             }
 
         } label: {
@@ -288,10 +471,4 @@ struct ActivityStatusView: View {
         }
         .buttonStyle(.plain)
     }
-}
-
-// MARK: Xcode preview
-
-#Preview {
-    ActivityStatusView(selectedStatus: .constant(.online))
 }
