@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
+    @ObservedObject private var store = DropStore.shared
+    @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
     @State private var activeDestination: PlayHubView.Destination?
 
@@ -59,7 +61,24 @@ struct ContentView: View {
                 }
                 .tag(4)
         }
-        .tint(Color(red: 0.42, green: 0.17, blue: 0.85))
+        .tint(store.palette.first ?? PT.accent)
+        .task {
+            store.start()
+            while !Task.isCancelled {
+                store.refreshDay()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { store.refreshDay() }
+        }
+        .alert("Daily Drop & Rewards", isPresented: Binding(
+            get: { store.issue != nil },
+            set: { if !$0 { store.issue = nil } }
+        )) {
+            Button("Retry") { store.retry() }
+            Button("Close", role: .cancel) {}
+        } message: { Text(store.issue ?? "") }
         .preferredColorScheme(.dark)
     }
 }
