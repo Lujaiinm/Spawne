@@ -1,4 +1,5 @@
 import SwiftUI
+import FirebaseFirestore
 
 enum ChatPalette {
     static let background = Color(chatHex: 0x08090D)
@@ -12,6 +13,18 @@ enum ChatPalette {
     static let blue = Color(chatHex: 0x5B9DFF)
     static let mint = Color(chatHex: 0x00F5D4)
     static let muted = Color(chatHex: 0x8A8D9B)
+
+    private static let friendAccents: [String: UInt32] = [
+        "Zayed": 0x3F4A5C,
+        "Maya": 0xB4673F,
+        "Omar": 0x8C3B3B,
+        "Sara": 0x9B5FC0,
+        "Lina": 0x2F8F83
+    ]
+
+    static func accent(for name: String) -> Color {
+        friendAccents[name].map { Color(chatHex: $0) } ?? violet
+    }
 }
 
 extension Color {
@@ -23,140 +36,52 @@ extension Color {
     }
 }
 
-enum PresenceState {
-    case online
-    case inGame
-    case away
-    case offline
+// Raw values match PlayerActivityStatus, so they can be read from users/{userId}.status
+enum PresenceState: String {
+    case online = "Online"
+    case inGame = "In-Game"
+    case away = "Away"
+    case offline = "Offline"
 
     var color: Color {
-        if self == .online {
+        switch self {
+        case .online:
             return ChatPalette.blue
-        } else if self == .inGame {
+        case .inGame:
             return ChatPalette.violet
-        } else if self == .away {
-            return Color.orange
-        } else {
+        case .away:
+            return .orange
+        case .offline:
             return ChatPalette.muted
         }
     }
 
     var label: String {
-        if self == .online {
-            return "Online"
-        } else if self == .inGame {
-            return "In-Game"
-        } else if self == .away {
-            return "Away"
-        } else {
-            return "Offline"
-        }
+        rawValue
     }
 }
 
 struct ChatMember: Identifiable {
-    let id = UUID()
-    var name: String
-    var accent: Color
+    let id: String
+    let name: String
+
+    var accent: Color {
+        ChatPalette.accent(for: name)
+    }
 }
 
-struct ChatMessage: Identifiable {
-    let id = UUID()
-    var text: String
-    var isMine: Bool
-    var time: String
-    var sender: String? = nil
-}
-
-struct ChatThread: Identifiable {
-    let id = UUID()
-    var name: String
-    var lastMessage: String
-    var time: String
-    var unread: Int
-    var presence: PresenceState
-    var accent: Color
-    var messages: [ChatMessage]
-    var members: [ChatMember] = []
-
-    var isGroup: Bool {
-        return members.count > 0
+extension ChatThread {
+    func members(excluding userId: String) -> [ChatMember] {
+        otherMemberIds(for: userId).map { memberId in
+            ChatMember(id: memberId, name: memberNames[memberId] ?? "Player")
+        }
     }
 }
 
 enum ChatSampleData {
-    static let zayed = ChatMember(name: "Zayed", accent: Color(chatHex: 0x3F4A5C))
-    static let maya = ChatMember(name: "Maya", accent: Color(chatHex: 0xB4673F))
-    static let omar = ChatMember(name: "Omar", accent: Color(chatHex: 0x8C3B3B))
-    static let sara = ChatMember(name: "Sara", accent: Color(chatHex: 0x9B5FC0))
-    static let lina = ChatMember(name: "Lina", accent: Color(chatHex: 0x2F8F83))
-
-    static let onlineFriends: [ChatMember] = [zayed, maya, omar, sara, lina]
-
-    static let threads: [ChatThread] = [
-        ChatThread(
-            name: "Squad Zero",
-            lastMessage: "Maya: Lobby is open, join us",
-            time: "now",
-            unread: 3,
-            presence: .online,
-            accent: ChatPalette.violet,
-            messages: [
-                ChatMessage(text: "Who's up for Warzone tonight?", isMine: false, time: "6:15 PM", sender: "Zayed"),
-                ChatMessage(text: "Me, give me 10 minutes", isMine: true, time: "6:16 PM"),
-                ChatMessage(text: "Count me in too", isMine: false, time: "6:18 PM", sender: "Omar"),
-                ChatMessage(text: "Lobby is open, join us", isMine: false, time: "6:21 PM", sender: "Maya")
-            ],
-            members: [zayed, maya, omar]
-        ),
-        ChatThread(
-            name: "Zayed",
-            lastMessage: "That clutch was wild",
-            time: "12m",
-            unread: 1,
-            presence: .online,
-            accent: zayed.accent,
-            messages: [
-                ChatMessage(text: "GG last night", isMine: true, time: "5:40 PM"),
-                ChatMessage(text: "That clutch was wild", isMine: false, time: "5:48 PM")
-            ]
-        ),
-        ChatThread(
-            name: "Maya",
-            lastMessage: "Sent a clip",
-            time: "1h",
-            unread: 0,
-            presence: .online,
-            accent: maya.accent,
-            messages: [
-                ChatMessage(text: "Sent a clip", isMine: false, time: "4:50 PM")
-            ]
-        ),
-        ChatThread(
-            name: "Omar",
-            lastMessage: "You: We can run it tomorrow",
-            time: "3h",
-            unread: 0,
-            presence: .online,
-            accent: omar.accent,
-            messages: [
-                ChatMessage(text: "Are we running the scrim today?", isMine: false, time: "2:30 PM"),
-                ChatMessage(text: "We can run it tomorrow", isMine: true, time: "2:45 PM")
-            ]
-        ),
-        ChatThread(
-            name: "Tournament Team",
-            lastMessage: "Sara: Check-in starts at 7:30",
-            time: "1d",
-            unread: 0,
-            presence: .online,
-            accent: ChatPalette.violet,
-            messages: [
-                ChatMessage(text: "Check-in starts at 7:30", isMine: false, time: "Yesterday", sender: "Sara")
-            ],
-            members: [sara, maya, omar]
-        )
-    ]
+    static let onlineFriends: [ChatMember] = ["Zayed", "Maya", "Omar", "Sara", "Lina"].map { name in
+        ChatMember(id: name.lowercased(), name: name)
+    }
 }
 
 struct AvatarFace: View {
@@ -247,33 +172,28 @@ struct GroupAvatar: View {
 }
 
 struct MessagesView: View {
-    @State private var threads: [ChatThread] = ChatSampleData.threads
-    @State private var notifications: [NotificationItem] = NotificationSampleData.items
+
+    // MARK: Firebase states
+
+    @State private var chats: [ChatThread] = []
+    @State private var unreadNotificationCount = 0
+    @State private var userId: String?
+    @State private var chatListener: ListenerRegistration?
+    @State private var notificationListener: ListenerRegistration?
+    @State private var hasLoadedNotifications = false
+    @State private var isLoading = true
+    @State private var errorMessage = ""
+
+    // MARK: UI states
+
     @State private var query: String = ""
     @State private var toast: ToastData? = nil
 
-    private var visibleIndices: [Int] {
-        var result: [Int] = []
-        for i in 0..<threads.count {
-            var matchesQuery = true
-            if query.isEmpty == false {
-                matchesQuery = threads[i].name.lowercased().contains(query.lowercased())
-            }
-            if matchesQuery {
-                result.append(i)
-            }
+    private var visibleChats: [ChatThread] {
+        guard let userId, !query.isEmpty else {
+            return chats
         }
-        return result
-    }
-
-    private var unreadNotificationCount: Int {
-        var count = 0
-        for i in 0..<notifications.count {
-            if notifications[i].isRead == false {
-                count += 1
-            }
-        }
-        return count
+        return chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
@@ -291,6 +211,13 @@ struct MessagesView: View {
                         actionButtons
                         searchField
                         onlineStrip
+
+                        if !errorMessage.isEmpty {
+                            Text(errorMessage)
+                                .font(.system(size: 14))
+                                .foregroundColor(.red)
+                        }
+
                         recentSection
                     }
                     .padding(.horizontal, 18)
@@ -301,7 +228,73 @@ struct MessagesView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .toast($toast)
+        .task {
+            await loadInbox()
+        }
+        .onDisappear {
+            stopListeners()
+        }
     }
+
+    // MARK: Firebase - Load inbox
+
+    private func loadInbox() async {
+        errorMessage = ""
+
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+
+            try await ChatService.shared.createSampleChatsIfNeeded(userId: uid)
+            try await NotificationService.shared.createSampleNotificationsIfNeeded(userId: uid)
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            userId = uid
+            startListeners(userId: uid)
+
+        } catch {
+            errorMessage = "Unable to load messages: \(error.localizedDescription)"
+            isLoading = false
+        }
+    }
+
+    // MARK: Firebase - Real-time listeners
+
+    private func startListeners(userId: String) {
+        stopListeners()
+
+        chatListener = ChatService.shared.listenToChats(userId: userId) { chats in
+            self.chats = chats
+            isLoading = false
+        } onError: { error in
+            errorMessage = "Unable to load messages: \(error.localizedDescription)"
+            isLoading = false
+        }
+
+        notificationListener = NotificationService.shared.listenToNotifications(userId: userId) { items, added in
+            unreadNotificationCount = items.filter { !$0.isRead }.count
+
+            // The first update holds existing notifications, so only toast later ones
+            if hasLoadedNotifications, let newest = added.first {
+                toast = ToastData(style: newest.category.style, title: newest.title, message: newest.body)
+            }
+            hasLoadedNotifications = true
+        } onError: { error in
+            errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+        }
+    }
+
+    private func stopListeners() {
+        chatListener?.remove()
+        chatListener = nil
+        notificationListener?.remove()
+        notificationListener = nil
+        hasLoadedNotifications = false
+    }
+
+    // MARK: Header
 
     private var header: some View {
         HStack(alignment: .top) {
@@ -315,7 +308,7 @@ struct MessagesView: View {
                     .foregroundColor(.white)
             }
             Spacer()
-            NavigationLink(destination: NotificationsView(items: $notifications)) {
+            NavigationLink(destination: NotificationsView()) {
                 ZStack(alignment: .topTrailing) {
                     Circle()
                         .fill(ChatPalette.card)
@@ -339,6 +332,7 @@ struct MessagesView: View {
                     }
                 }
             }
+            .accessibilityLabel("Notifications, \(unreadNotificationCount) unread")
             .padding(.top, 6)
         }
     }
@@ -397,8 +391,7 @@ struct MessagesView: View {
     private var onlineStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 16) {
-                ForEach(0..<ChatSampleData.onlineFriends.count, id: \.self) { index in
-                    let friend = ChatSampleData.onlineFriends[index]
+                ForEach(ChatSampleData.onlineFriends) { friend in
                     VStack(spacing: 8) {
                         ChatAvatar(name: friend.name, accent: friend.accent, presence: .online, size: 66, ring: 4)
                         Text(friend.name)
@@ -411,6 +404,8 @@ struct MessagesView: View {
         .padding(.top, 4)
     }
 
+    // MARK: Conversation list
+
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Recent")
@@ -418,8 +413,19 @@ struct MessagesView: View {
                 .foregroundColor(.white)
                 .padding(.bottom, 14)
 
-            let indices = visibleIndices
-            if indices.isEmpty {
+            if isLoading {
+                ProgressView()
+                    .tint(ChatPalette.muted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            } else if let userId, !visibleChats.isEmpty {
+                ForEach(visibleChats) { chat in
+                    NavigationLink(destination: ChatRoomView(chat: chat, userId: userId)) {
+                        threadRow(chat, userId: userId)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            } else {
                 VStack(spacing: 10) {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .font(.system(size: 36))
@@ -430,46 +436,41 @@ struct MessagesView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 40)
-            } else {
-                ForEach(0..<indices.count, id: \.self) { position in
-                    let index = indices[position]
-                    NavigationLink(destination: ChatRoomView(thread: $threads[index])) {
-                        threadRow(threads[index])
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
             }
         }
         .padding(.top, 10)
     }
 
-    private func threadRow(_ thread: ChatThread) -> some View {
-        VStack(spacing: 0) {
+    private func threadRow(_ chat: ChatThread, userId: String) -> some View {
+        let title = chat.title(for: userId)
+        let unread = chat.unreadCount(for: userId)
+
+        return VStack(spacing: 0) {
             HStack(spacing: 16) {
-                if thread.isGroup {
-                    GroupAvatar(members: thread.members, size: 64)
+                if chat.isGroup {
+                    GroupAvatar(members: chat.members(excluding: userId), size: 64)
                 } else {
-                    ChatAvatar(name: thread.name, accent: thread.accent, presence: nil, size: 64, ring: 4)
+                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: nil, size: 64, ring: 4)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(thread.name)
+                        Text(title)
                             .font(.system(size: 19, weight: .semibold))
                             .foregroundColor(.white)
                         Spacer()
-                        Text(thread.time)
+                        Text(chat.lastMessageAt?.shortTimeAgo ?? "")
                             .font(.system(size: 14))
                             .foregroundColor(ChatPalette.muted)
                     }
-                    Text(thread.lastMessage)
-                        .font(.system(size: 16, weight: thread.unread > 0 ? .semibold : .regular))
-                        .foregroundColor(thread.unread > 0 ? Color.white.opacity(0.85) : ChatPalette.muted)
+                    Text(chat.preview(for: userId))
+                        .font(.system(size: 16, weight: unread > 0 ? .semibold : .regular))
+                        .foregroundColor(unread > 0 ? Color.white.opacity(0.85) : ChatPalette.muted)
                         .lineLimit(1)
                 }
 
-                if thread.unread > 0 {
-                    Text("\(thread.unread)")
+                if unread > 0 {
+                    Text("\(unread)")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.black)
                         .frame(width: 32, height: 32)

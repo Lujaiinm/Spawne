@@ -1,39 +1,17 @@
 import SwiftUI
+import FirebaseFirestore
 
-enum NotificationCategory {
-    case friends
-    case games
-    case rewards
-
+extension NotificationCategory {
     var style: ToastStyle {
-        if self == .friends {
+        switch self {
+        case .friends:
             return .message
-        } else if self == .games {
+        case .games:
             return .invite
-        } else {
+        case .rewards:
             return .reward
         }
     }
-}
-
-struct NotificationItem: Identifiable {
-    let id = UUID()
-    var category: NotificationCategory
-    var title: String
-    var body: String
-    var time: String
-    var isRead: Bool
-}
-
-enum NotificationSampleData {
-    static let items: [NotificationItem] = [
-        NotificationItem(category: .friends, title: "Maya sent you a message", body: "Lobby is open, join us", time: "2m", isRead: false),
-        NotificationItem(category: .games, title: "Tournament starts soon", body: "Spawne Weekly Championship begins Sat 8:00 PM. Check in now.", time: "15m", isRead: false),
-        NotificationItem(category: .friends, title: "Lina sent a friend request", body: "Accept to start playing together.", time: "1h", isRead: false),
-        NotificationItem(category: .rewards, title: "Streak extended", body: "You're on a 12-day streak. Claim today's reward.", time: "3h", isRead: true),
-        NotificationItem(category: .games, title: "Majlis table invite", body: "Sara invited you to join the Majlis party room.", time: "5h", isRead: true),
-        NotificationItem(category: .rewards, title: "Level up!", body: "You reached level 14 and unlocked a new badge.", time: "1d", isRead: true)
-    ]
 }
 
 enum NotificationFilter: String, CaseIterable {
@@ -44,30 +22,36 @@ enum NotificationFilter: String, CaseIterable {
 }
 
 struct NotificationsView: View {
-    @Binding var items: [NotificationItem]
     var showsBackButton: Bool = true
 
     @Environment(\.dismiss) private var dismiss
+
+    // MARK: Firebase states
+
+    @State private var items: [NotificationItem] = []
+    @State private var userId: String?
+    @State private var listener: ListenerRegistration?
+    @State private var isLoading = true
+    @State private var errorMessage = ""
+
+    // MARK: UI states
+
     @State private var filter: NotificationFilter = .all
     @State private var toast: ToastData? = nil
 
-    private var visibleIndices: [Int] {
-        var result: [Int] = []
-        for i in 0..<items.count {
-            let item = items[i]
-            var matches = true
-            if filter == .unread {
-                matches = item.isRead == false
-            } else if filter == .friends {
-                matches = item.category == .friends
-            } else if filter == .games {
-                matches = item.category == .games
-            }
-            if matches {
-                result.append(i)
+    private var visibleItems: [NotificationItem] {
+        items.filter { item in
+            switch filter {
+            case .all:
+                return true
+            case .unread:
+                return !item.isRead
+            case .friends:
+                return item.category == .friends
+            case .games:
+                return item.category == .games
             }
         }
-        return result
     }
 
     var body: some View {
@@ -82,6 +66,13 @@ struct NotificationsView: View {
                         .frame(height: 1)
                         .padding(.horizontal, -18)
                     filterPills
+
+                    if !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 14))
+                            .foregroundColor(.red)
+                    }
+
                     notificationList
                     toastPreviewCard
                 }
@@ -93,7 +84,75 @@ struct NotificationsView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toast($toast)
+        .task {
+            await loadNotifications()
+        }
+        .onDisappear {
+            listener?.remove()
+            listener = nil
+        }
     }
+
+    // MARK: Firebase - Load notifications
+
+    private func loadNotifications() async {
+        errorMessage = ""
+
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+
+            guard !Task.isCancelled else {
+                return
+            }
+
+            userId = uid
+
+            listener?.remove()
+            listener = NotificationService.shared.listenToNotifications(userId: uid) { items, _ in
+                self.items = items
+                isLoading = false
+            } onError: { error in
+                errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+                isLoading = false
+            }
+
+        } catch {
+            errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+            isLoading = false
+        }
+    }
+
+    // MARK: Firebase - Mark as read
+
+    private func markAsRead(_ item: NotificationItem) {
+        guard let userId else {
+            return
+        }
+
+        Task {
+            do {
+                try await NotificationService.shared.markAsRead(item, userId: userId)
+            } catch {
+                errorMessage = "Unable to update notification: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func markAllRead() {
+        guard let userId else {
+            return
+        }
+
+        Task {
+            do {
+                try await NotificationService.shared.markAllAsRead(items, userId: userId)
+            } catch {
+                errorMessage = "Unable to update notifications: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: Header
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -113,6 +172,7 @@ struct NotificationsView: View {
                                 .foregroundColor(.white)
                         )
                 }
+                .accessibilityLabel("Back")
             }
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -140,8 +200,7 @@ struct NotificationsView: View {
     private var filterPills: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                ForEach(0..<NotificationFilter.allCases.count, id: \.self) { index in
-                    let option = NotificationFilter.allCases[index]
+                ForEach(NotificationFilter.allCases, id: \.self) { option in
                     Button(action: {
                         filter = option
                     }) {
@@ -161,10 +220,16 @@ struct NotificationsView: View {
         }
     }
 
+    // MARK: Notification list
+
     private var notificationList: some View {
         VStack(spacing: 0) {
-            let indices = visibleIndices
-            if indices.isEmpty {
+            if isLoading {
+                ProgressView()
+                    .tint(ChatPalette.muted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 50)
+            } else if visibleItems.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "bell.slash")
                         .font(.system(size: 36))
@@ -176,12 +241,11 @@ struct NotificationsView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 50)
             } else {
-                ForEach(0..<indices.count, id: \.self) { position in
-                    let index = indices[position]
+                ForEach(visibleItems) { item in
                     Button(action: {
-                        items[index].isRead = true
+                        markAsRead(item)
                     }) {
-                        notificationRow(items[index])
+                        notificationRow(item)
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
@@ -208,7 +272,7 @@ struct NotificationsView: View {
                             .foregroundColor(.white)
                             .multilineTextAlignment(.leading)
                         Spacer()
-                        Text(item.time)
+                        Text(item.createdAt?.shortTimeAgo ?? "")
                             .font(.system(size: 14))
                             .foregroundColor(ChatPalette.muted)
                     }
@@ -218,7 +282,7 @@ struct NotificationsView: View {
                         .multilineTextAlignment(.leading)
                 }
 
-                if item.isRead == false {
+                if !item.isRead {
                     Circle()
                         .fill(ChatPalette.blue)
                         .frame(width: 10, height: 10)
@@ -286,17 +350,11 @@ struct NotificationsView: View {
                 )
         }
     }
-
-    private func markAllRead() {
-        for i in 0..<items.count {
-            items[i].isRead = true
-        }
-    }
 }
 
 #Preview {
     NavigationStack {
-        NotificationsView(items: .constant(NotificationSampleData.items))
+        NotificationsView()
     }
     .preferredColorScheme(.dark)
 }
