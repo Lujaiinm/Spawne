@@ -4,7 +4,6 @@ struct ContentView: View {
     @ObservedObject private var store = DropStore.shared
     @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
-    @State private var activeDestination: PlayHubView.Destination?
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -27,27 +26,11 @@ struct ContentView: View {
             }
             .tag(1)
 
-            NavigationStack {
-                PlayHubView { destination in
-                    activeDestination = destination
+            PlayHubView(selectedTab: $selectedTab)
+                .tabItem {
+                    Label("Play", systemImage: "gamecontroller")
                 }
-                .navigationDestination(item: $activeDestination) { destination in
-                    switch destination {
-                    case .gameLibrary:
-                        DiscoverView()
-                    case .dailyDrop:
-                        DailyDropView()
-                    case .rewards:
-                        RewardsView()
-                    case .bracket:
-                        TournamentView(selectedTab: $selectedTab)
-                    }
-                }
-            }
-            .tabItem {
-                Label("Play", systemImage: "gamecontroller")
-            }
-            .tag(2)
+                .tag(2)
 
             MessagesView()
                 .tabItem {
