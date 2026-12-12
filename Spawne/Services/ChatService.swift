@@ -3,6 +3,7 @@
 //  Spawne
 //
 
+import CryptoKit
 import Foundation
 import FirebaseFirestore
 
@@ -90,20 +91,22 @@ final class ChatService {
         let senderName = chat.memberNames[userId] ?? "Player"
         let chatReference = chats.document(chatId)
         let message = ChatMessage(senderId: userId, senderName: senderName, text: text)
+        let messageRef = chatReference.collection("messages").document()
 
         // One batch so the message, chat preview and alerts are saved together
         let batch = database.batch()
 
         try batch.setData(
             from: message,
-            forDocument: chatReference.collection("messages").document()
+            forDocument: messageRef
         )
 
         var chatUpdate: [String: Any] = [
             "lastMessage": text,
             "lastSenderId": userId,
             "lastSenderName": senderName,
-            "lastMessageAt": FieldValue.serverTimestamp()
+            "lastMessageAt": FieldValue.serverTimestamp(),
+            "lastMessageId": messageRef.documentID
         ]
 
         for memberId in chat.otherMemberIds(for: userId) {
@@ -114,6 +117,7 @@ final class ChatService {
                 from: senderName,
                 text: text,
                 chatId: chatId,
+                messageId: messageRef.documentID,
                 in: batch
             )
         }
@@ -141,94 +145,92 @@ final class ChatService {
         return status.flatMap(PresenceState.init(rawValue:)) ?? .offline
     }
 
-    // MARK: Sample data for a new account
+    // MARK: Start a conversation
 
-    func createSampleChatsIfNeeded(userId: String) async throws {
+    func listPlayers(excluding userId: String) async throws -> [ChatMember] {
+        let docs = try await database.collection("spawnePlayersPublic").getDocuments()
+        return docs.documents.compactMap { doc in
+            guard doc.documentID != userId,
+                  let name = doc.data()["name"] as? String, !name.isEmpty else { return nil }
+            return ChatMember(id: doc.documentID, name: name, handle: doc.data()["handle"] as? String ?? "")
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 
-        let existing = try await chats
-            .whereField("memberIds", arrayContains: userId)
-            .limit(to: 1)
-            .getDocuments()
+    func sharePlayerCard(userId: String) async throws {
+        let profile = try await ProfileAndTournamentService.shared.loadProfile()
+        let name = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !profile.isPrivate else {
+            throw ChatStartError.publicProfileRequired
+        }
+        let directory = database.collection("spawnePlayersPublic").document(userId)
+        guard !(try await directory.getDocument()).exists else { return }
+        try await directory.setData([
+            "name": String(name.prefix(100)),
+            "handle": String(profile.gamertag.prefix(100)),
+            "activity": "",
+            "isPlaying": false
+        ])
+    }
 
-        guard existing.isEmpty else {
-            return
+    func startChat(userId: String, players: [ChatMember], groupName: String?) async throws -> ChatThread {
+        let isGroup = groupName != nil
+        let members = ([userId] + players.map(\.id)).sorted()
+        guard Set(members).count == members.count,
+              isGroup ? (3...8).contains(members.count) : members.count == 2 else {
+            throw ChatStartError.invalidPlayers
         }
 
-        // Uses the name from the profile screen (users/{userId}.displayName)
-        let savedName = (try? await ProfileAndTournamentService.shared.loadProfile())?.displayName ?? ""
-        let myName = savedName.isEmpty ? "Player" : savedName
-
-        let names = [
-            userId: myName,
-            "zayed": "Zayed",
-            "maya": "Maya",
-            "omar": "Omar",
-            "sara": "Sara"
-        ]
-
-        let samples: [SampleChat] = [
-            SampleChat(key: "squad", name: "Squad Zero", friendIds: ["zayed", "maya", "omar"], messages: [
-                ("zayed", "Who's up for Warzone tonight?", 30),
-                (userId, "Me, give me 10 minutes", 29),
-                ("omar", "Count me in too", 27),
-                ("maya", "Lobby is open, join us", 1)
-            ]),
-            SampleChat(key: "zayed", name: "", friendIds: ["zayed"], messages: [
-                (userId, "GG last night", 20),
-                ("zayed", "That clutch was wild", 12)
-            ]),
-            SampleChat(key: "maya", name: "", friendIds: ["maya"], messages: [
-                ("maya", "Sent a clip", 60)
-            ]),
-            SampleChat(key: "tournament", name: "Tournament Team", friendIds: ["sara", "maya", "omar"], messages: [
-                ("sara", "Check-in starts at 7:30", 1440)
-            ])
-        ]
-
-        let batch = database.batch()
-
-        for sample in samples {
-
-            let memberIds = [userId] + sample.friendIds
-            let chatReference = chats.document("\(userId)_\(sample.key)")
-
-            for (senderId, text, minutesAgo) in sample.messages {
-                let message = ChatMessage(
-                    senderId: senderId,
-                    senderName: names[senderId] ?? "Player",
-                    text: text,
-                    sentAt: Date().addingTimeInterval(-Double(minutesAgo) * 60)
-                )
-                try batch.setData(from: message, forDocument: chatReference.collection("messages").document())
-            }
-
-            guard let last = sample.messages.last else {
-                continue
-            }
-
-            let lastFromFriend = last.senderId != userId
-
-            let chat = ChatThread(
-                name: sample.name,
-                isGroup: sample.friendIds.count > 1,
-                memberIds: memberIds,
-                memberNames: names.filter { memberIds.contains($0.key) },
-                lastMessage: last.text,
-                lastSenderId: last.senderId,
-                lastSenderName: names[last.senderId] ?? "Player",
-                lastMessageAt: Date().addingTimeInterval(-Double(last.minutesAgo) * 60),
-                unreadCounts: [userId: lastFromFriend ? 1 : 0]
-            )
-            try batch.setData(from: chat, forDocument: chatReference)
+        let reference: DocumentReference
+        if isGroup {
+            reference = chats.document("group_" + UUID().uuidString)
+        } else {
+            let encoded = try JSONEncoder().encode(members)
+            let key = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+            reference = chats.document("direct_" + key)
         }
 
-        try await batch.commit()
+        let profile = try await ProfileAndTournamentService.shared.loadProfile()
+        let myName = profile.displayName.isEmpty ? "Player" : String(profile.displayName.prefix(100))
+        var names = Dictionary(uniqueKeysWithValues: players.map { ($0.id, $0.name) })
+        names[userId] = myName
+        let name = String((groupName ?? "").prefix(80))
+        let data: [String: Any] = [
+            "name": name,
+            "isGroup": isGroup,
+            "memberIds": members,
+            "memberNames": names,
+            "lastMessage": "",
+            "lastSenderId": "",
+            "lastSenderName": "",
+            "lastMessageAt": FieldValue.serverTimestamp(),
+            "unreadCounts": [:] as [String: Int]
+        ]
+        if !isGroup,
+           let existing = try? await reference.getDocument().data(as: ChatThread.self, with: .estimate) {
+            return existing
+        }
+        do {
+            try await reference.setData(data)
+        } catch {
+            if !isGroup,
+               let existing = try? await reference.getDocument().data(as: ChatThread.self, with: .estimate) {
+                return existing
+            }
+            throw error
+        }
+        return try await reference.getDocument().data(as: ChatThread.self, with: .estimate)
     }
 }
 
-private struct SampleChat {
-    let key: String
-    let name: String
-    let friendIds: [String]
-    let messages: [(senderId: String, text: String, minutesAgo: Int)]
+private enum ChatStartError: LocalizedError {
+    case invalidPlayers
+    case publicProfileRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPlayers: "Choose valid players for this conversation."
+        case .publicProfileRequired: "Add a display name and turn off Private profile before sharing your player card."
+        }
+    }
 }

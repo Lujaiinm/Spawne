@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var selectedTab = 4
+    @State private var requestedChatHandle: String?
     @State private var activeDestination: PlayHubView.Destination?
 
     var body: some View {
@@ -16,7 +17,8 @@ struct ContentView: View {
                 onJoin: { _ in
                     selectedTab = 2
                 },
-                onMessage: { _ in
+                onMessage: { handle in
+                    requestedChatHandle = handle
                     selectedTab = 3
                 }
             )
@@ -47,7 +49,7 @@ struct ContentView: View {
             }
             .tag(2)
 
-            MessagesView()
+            MessagesView(requestedHandle: $requestedChatHandle)
                 .tabItem {
                     Label("Inbox", systemImage: "bubble.left")
                 }

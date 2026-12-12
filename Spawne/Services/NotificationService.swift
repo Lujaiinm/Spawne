@@ -92,6 +92,7 @@ final class NotificationService {
         from senderName: String,
         text: String,
         chatId: String,
+        messageId: String,
         in batch: WriteBatch
     ) throws {
 
@@ -102,38 +103,7 @@ final class NotificationService {
             chatId: chatId
         )
 
-        try batch.setData(from: item, forDocument: notifications(for: recipientId).document())
+        try batch.setData(from: item, forDocument: notifications(for: recipientId).document(messageId))
     }
 
-    // MARK: Sample data for a new account
-
-    func createSampleNotificationsIfNeeded(userId: String) async throws {
-
-        let existing = try await notifications(for: userId)
-            .limit(to: 1)
-            .getDocuments()
-
-        guard existing.isEmpty else {
-            return
-        }
-
-        let hour: TimeInterval = 3600
-
-        let samples = [
-            NotificationItem(category: .friends, title: "Maya sent you a message", body: "Lobby is open, join us", createdAt: Date().addingTimeInterval(-120)),
-            NotificationItem(category: .games, title: "Tournament starts soon", body: "Spawne Weekly Championship begins Sat 8:00 PM. Check in now.", createdAt: Date().addingTimeInterval(-900)),
-            NotificationItem(category: .friends, title: "Lina sent a friend request", body: "Accept to start playing together.", createdAt: Date().addingTimeInterval(-hour)),
-            NotificationItem(category: .rewards, title: "Streak extended", body: "You're on a 12-day streak. Claim today's reward.", isRead: true, createdAt: Date().addingTimeInterval(-3 * hour)),
-            NotificationItem(category: .games, title: "Majlis table invite", body: "Sara invited you to join the Majlis party room.", isRead: true, createdAt: Date().addingTimeInterval(-5 * hour)),
-            NotificationItem(category: .rewards, title: "Level up!", body: "You reached level 14 and unlocked a new badge.", isRead: true, createdAt: Date().addingTimeInterval(-24 * hour))
-        ]
-
-        let batch = database.batch()
-
-        for item in samples {
-            try batch.setData(from: item, forDocument: notifications(for: userId).document())
-        }
-
-        try await batch.commit()
-    }
 }

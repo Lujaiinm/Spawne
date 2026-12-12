@@ -1,0 +1,93 @@
+// Insert inside the deployed match /databases/{database}/documents block.
+    match /chats/{chatId} {
+      function member(data) {
+        return request.auth != null && request.auth.uid in data.memberIds;
+      }
+
+      function validStart() {
+        let data = request.resource.data;
+        let fields = ['name', 'isGroup', 'memberIds', 'memberNames', 'lastMessage',
+          'lastSenderId', 'lastSenderName', 'lastMessageAt', 'unreadCounts'];
+        return member(data) && data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && data.memberIds is list
+          && data.memberIds.size() == data.memberIds.toSet().size()
+          && data.memberNames is map
+          && data.memberNames.keys().toSet() == data.memberIds.toSet()
+          && data.name is string && data.name.size() <= 80
+          && data.lastMessage == '' && data.lastSenderName == '' && data.lastSenderId == ''
+          && data.lastMessageAt == request.time && data.unreadCounts == {}
+          && ((data.isGroup == false && chatId.matches('direct_[0-9a-f]{64}')
+              && data.name == '' && data.memberIds.size() == 2)
+            || (data.isGroup == true && chatId.matches('group_[0-9A-F-]{36}')
+              && data.name.size() > 0 && data.memberIds.size() >= 3 && data.memberIds.size() <= 8));
+      }
+
+      function ownReadReceipt() {
+        let uid = request.auth.uid;
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unreadCounts'])
+          && request.resource.data.unreadCounts.diff(resource.data.unreadCounts).affectedKeys().hasOnly([uid])
+          && request.resource.data.unreadCounts[uid] == 0;
+      }
+
+      function validMessagePreview() {
+        let after = request.resource.data;
+        let message = /databases/$(database)/documents/chats/$(chatId)/messages/$(after.lastMessageId);
+        let sent = getAfter(message).data;
+        return after.diff(resource.data).affectedKeys().hasOnly([
+            'lastMessage', 'lastSenderId', 'lastSenderName', 'lastMessageAt', 'lastMessageId', 'unreadCounts'])
+          && !exists(message)
+          && sent.senderId == request.auth.uid && after.lastSenderId == sent.senderId
+          && after.lastSenderName == sent.senderName && after.lastMessage == sent.text
+          && after.lastMessageAt == request.time && sent.sentAt == request.time
+          && after.unreadCounts is map
+          && after.unreadCounts.keys().hasOnly(resource.data.memberIds);
+      }
+
+      allow get, list: if member(resource.data);
+      allow create: if validStart();
+      allow update: if member(resource.data) && (ownReadReceipt() || validMessagePreview());
+
+      match /messages/{messageId} {
+        function thread() {
+          return /databases/$(database)/documents/chats/$(chatId);
+        }
+        allow get, list: if member(get(thread()).data);
+        allow create: if member(get(thread()).data)
+          && request.resource.data.keys().hasAll(['senderId', 'senderName', 'text', 'sentAt'])
+          && request.resource.data.keys().hasOnly(['senderId', 'senderName', 'text', 'sentAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderName == get(thread()).data.memberNames[request.auth.uid]
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 4000
+          && request.resource.data.sentAt == request.time
+          && getAfter(thread()).data.lastMessageId == messageId;
+      }
+    }
+
+    match /users/{recipientId}/notifications/{notificationId} {
+      function ownInbox() {
+        return request.auth != null && request.auth.uid == recipientId;
+      }
+
+      function relatedMessage() {
+        let alert = request.resource.data;
+        let thread = /databases/$(database)/documents/chats/$(alert.chatId);
+        let message = /databases/$(database)/documents/chats/$(alert.chatId)/messages/$(notificationId);
+        let chat = getAfter(thread).data;
+        let sent = getAfter(message).data;
+        return request.auth.uid != recipientId
+          && request.auth.uid in chat.memberIds && recipientId in chat.memberIds
+          && !exists(message) && chat.lastMessageId == notificationId
+          && sent.senderId == request.auth.uid && sent.sentAt == request.time
+          && alert.keys().hasAll(['category', 'title', 'body', 'isRead', 'chatId', 'createdAt'])
+          && alert.keys().hasOnly(['category', 'title', 'body', 'isRead', 'chatId', 'createdAt'])
+          && alert.category == 'friends' && alert.title == sent.senderName + ' sent you a message'
+          && alert.body == sent.text && alert.isRead == false && alert.createdAt == request.time;
+      }
+
+      allow get, list: if ownInbox();
+      allow update: if ownInbox()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead'])
+        && request.resource.data.isRead == true;
+      allow create: if request.auth != null && relatedMessage();
+    }

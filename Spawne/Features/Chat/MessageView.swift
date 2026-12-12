@@ -64,6 +64,7 @@ enum PresenceState: String {
 struct ChatMember: Identifiable {
     let id: String
     let name: String
+    var handle: String = ""
 
     var accent: Color {
         ChatPalette.accent(for: name)
@@ -75,12 +76,6 @@ extension ChatThread {
         otherMemberIds(for: userId).map { memberId in
             ChatMember(id: memberId, name: memberNames[memberId] ?? "Player")
         }
-    }
-}
-
-enum ChatSampleData {
-    static let onlineFriends: [ChatMember] = ["Zayed", "Maya", "Omar", "Sara", "Lina"].map { name in
-        ChatMember(id: name.lowercased(), name: name)
     }
 }
 
@@ -172,6 +167,11 @@ struct GroupAvatar: View {
 }
 
 struct MessagesView: View {
+    @Binding var requestedHandle: String?
+
+    init(requestedHandle: Binding<String?> = .constant(nil)) {
+        _requestedHandle = requestedHandle
+    }
 
     // MARK: Firebase states
 
@@ -183,6 +183,11 @@ struct MessagesView: View {
     @State private var hasLoadedNotifications = false
     @State private var isLoading = true
     @State private var errorMessage = ""
+    @State private var notificationError = ""
+    @State private var composer: ChatComposerMode?
+    @State private var selectedChat: ChatThread?
+    @State private var showChat = false
+    @State private var showNotifications = false
 
     // MARK: UI states
 
@@ -210,12 +215,15 @@ struct MessagesView: View {
                             .padding(.horizontal, -18)
                         actionButtons
                         searchField
-                        onlineStrip
 
                         if !errorMessage.isEmpty {
                             Text(errorMessage)
                                 .font(.system(size: 14))
                                 .foregroundColor(.red)
+                            Button("Retry inbox") { Task { await loadInbox() } }
+                        }
+                        if !notificationError.isEmpty {
+                            Text(notificationError).font(.footnote).foregroundStyle(ChatPalette.muted)
                         }
 
                         recentSection
@@ -226,6 +234,31 @@ struct MessagesView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showChat) {
+                if let selectedChat, let userId {
+                    ChatRoomView(chat: selectedChat, userId: userId)
+                }
+            }
+            .navigationDestination(isPresented: $showNotifications) {
+                NotificationsView()
+            }
+        }
+        .sheet(item: $composer, onDismiss: {
+            if selectedChat != nil { showChat = true }
+        }) { mode in
+            ChatComposerView(mode: mode) { chat in
+                selectedChat = chat
+                composer = nil
+            }
+        }
+        .onChange(of: requestedHandle, initial: true) { _, handle in
+            if let handle {
+                openComposer(.direct(handle: handle))
+                requestedHandle = nil
+            }
+        }
+        .onChange(of: showChat) { _, presented in
+            if !presented { selectedChat = nil }
         }
         .toast($toast)
         .task {
@@ -240,12 +273,11 @@ struct MessagesView: View {
 
     private func loadInbox() async {
         errorMessage = ""
+        notificationError = ""
+        isLoading = true
 
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-
-            try await ChatService.shared.createSampleChatsIfNeeded(userId: uid)
-            try await NotificationService.shared.createSampleNotificationsIfNeeded(userId: uid)
 
             guard !Task.isCancelled else {
                 return
@@ -267,6 +299,7 @@ struct MessagesView: View {
 
         chatListener = ChatService.shared.listenToChats(userId: userId) { chats in
             self.chats = chats
+            errorMessage = ""
             isLoading = false
         } onError: { error in
             errorMessage = "Unable to load messages: \(error.localizedDescription)"
@@ -274,6 +307,7 @@ struct MessagesView: View {
         }
 
         notificationListener = NotificationService.shared.listenToNotifications(userId: userId) { items, added in
+            notificationError = ""
             unreadNotificationCount = items.filter { !$0.isRead }.count
 
             // The first update holds existing notifications, so only toast later ones
@@ -282,7 +316,7 @@ struct MessagesView: View {
             }
             hasLoadedNotifications = true
         } onError: { error in
-            errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+            notificationError = "Unable to load notifications: \(error.localizedDescription)"
         }
     }
 
@@ -308,7 +342,7 @@ struct MessagesView: View {
                     .foregroundColor(.white)
             }
             Spacer()
-            NavigationLink(destination: NotificationsView()) {
+            Button { showNotifications = true } label: {
                 ZStack(alignment: .topTrailing) {
                     Circle()
                         .fill(ChatPalette.card)
@@ -332,6 +366,7 @@ struct MessagesView: View {
                     }
                 }
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Notifications, \(unreadNotificationCount) unread")
             .padding(.top, 6)
         }
@@ -340,12 +375,18 @@ struct MessagesView: View {
     private var actionButtons: some View {
         HStack(spacing: 14) {
             actionButton(icon: "bubble.left", label: "New message") {
-                toast = ToastData(style: .success, title: "New message", message: "Pick a friend to start chatting")
+                openComposer(.direct(handle: ""))
             }
             actionButton(icon: "person.2", label: "Create group") {
-                toast = ToastData(style: .success, title: "Create group", message: "Choose friends to add to your squad")
+                openComposer(.group)
             }
         }
+    }
+
+    private func openComposer(_ mode: ChatComposerMode) {
+        selectedChat = nil
+        toast = nil
+        composer = mode
     }
 
     private func actionButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -388,22 +429,6 @@ struct MessagesView: View {
         )
     }
 
-    private var onlineStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
-                ForEach(ChatSampleData.onlineFriends) { friend in
-                    VStack(spacing: 8) {
-                        ChatAvatar(name: friend.name, accent: friend.accent, presence: .online, size: 66, ring: 4)
-                        Text(friend.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.white)
-                    }
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
     // MARK: Conversation list
 
     private var recentSection: some View {
@@ -427,9 +452,16 @@ struct MessagesView: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 36))
-                        .foregroundColor(ChatPalette.muted)
+                    Button {
+                        openComposer(.direct(handle: ""))
+                    } label: {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 36))
+                            .foregroundStyle(ChatPalette.accentText)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Start a message")
                     Text("No conversations found")
                         .font(.system(size: 15))
                         .foregroundColor(ChatPalette.muted)
