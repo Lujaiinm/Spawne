@@ -1,8 +1,7 @@
 import SwiftUI
 
-// Requires PrototypeTheme.swift (the PT colors and helper views).
+// MARK: - Shared header for gamification screens
 
-// MARK: - Header with icon tile (used by Rewards, Daily Drop, Achievements)
 struct PTIconHeader: View {
     let icon: String
     let tint: Color
@@ -35,6 +34,7 @@ struct PTIconHeader: View {
                         .foregroundColor(.white)
                         .accessibilityAddTraits(.isHeader)
                 }
+
                 Spacer()
             }
             .padding(.horizontal, 20)
@@ -46,15 +46,8 @@ struct PTIconHeader: View {
     }
 }
 
-// MARK: - Model
-struct RewardItem: Identifiable {
-    let name: String
-    let cost: Int
-    let colors: [Color]
-    var id: String { name }
-}
+// MARK: - Reward art
 
-// MARK: - Art tile (gradient with avatar ring, optional lock)
 struct RewardArt: View {
     let colors: [Color]
     var locked = false
@@ -66,7 +59,11 @@ struct RewardArt: View {
                     Circle()
                         .fill(Color(white: 0.12).opacity(0.92))
                         .frame(width: 50, height: 50)
-                        .overlay(Circle().stroke(Color.white.opacity(0.30), lineWidth: 5).frame(width: 60, height: 60))
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.30), lineWidth: 5)
+                                .frame(width: 60, height: 60)
+                        )
                         .overlay(
                             Image(systemName: "person")
                                 .font(.system(size: 18, weight: .light))
@@ -89,64 +86,65 @@ struct RewardArt: View {
 }
 
 // MARK: - Rewards
+
 struct RewardsView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = DropStore.shared
 
-    @State private var points = 2480
-    @State private var unclaimed: [RewardItem] = []          // rewards earned but not claimed yet
-    @State private var collection: [RewardItem] = [
-        RewardItem(name: "Neon Fade", cost: 0, colors: [
-            Color(red: 0.80, green: 0.95, blue: 0.30),
-            Color(red: 0.50, green: 0.35, blue: 0.98),
-            Color(red: 0.95, green: 0.35, blue: 0.60)])
-    ]
-    @State private var equippedID = "Neon Fade"
-    @State private var shop: [RewardItem] = [
-        RewardItem(name: "Aqua Pulse", cost: 3200, colors: [
-            Color(red: 0.35, green: 0.85, blue: 0.98),
-            Color(red: 0.30, green: 0.40, blue: 0.85),
-            Color(red: 0.45, green: 0.25, blue: 0.75)]),
-        RewardItem(name: "Rose Surge", cost: 4500, colors: [
-            Color(red: 0.95, green: 0.35, blue: 0.50),
-            Color(red: 0.55, green: 0.22, blue: 0.70)]),
-        RewardItem(name: "Midnight Grid", cost: 1200, colors: [
-            Color(red: 0.20, green: 0.25, blue: 0.60),
-            Color(red: 0.10, green: 0.10, blue: 0.25)]),
-        RewardItem(name: "Solar Flare", cost: 900, colors: [
-            Color(red: 0.98, green: 0.75, blue: 0.30),
-            Color(red: 0.95, green: 0.40, blue: 0.35)])
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
     ]
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    private var ownedThemes: [RewardTheme] {
+        RewardCatalog.all.filter { store.claimedRewards.contains($0.id) }
+    }
+
+    private var shopThemes: [RewardTheme] {
+        RewardCatalog.all.filter { !store.claimedRewards.contains($0.id) }
+    }
 
     var body: some View {
         ZStack {
             PTBackground()
+
             VStack(spacing: 0) {
-                PTIconHeader(icon: "gift",
-                             tint: Color(red: 0.98, green: 0.68, blue: 0.35),
-                             caption: "Points & collections",
-                             title: "Rewards") { dismiss() }
+                PTIconHeader(
+                    icon: "gift",
+                    tint: Color(red: 0.98, green: 0.68, blue: 0.35),
+                    caption: "Points & collections",
+                    title: "Rewards"
+                ) {
+                    dismiss()
+                }
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 26) {
                         pointsCard
-                        unlockedSection
                         collectionSection
-                        if !shop.isEmpty { shopSection }
+                        if !shopThemes.isEmpty { shopSection }
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
-                    .padding(.bottom, 120)   // clears the floating tab bar
+                    .padding(.bottom, 120)
                 }
             }
+
+            if store.isLoading && !store.isReady {
+                ProgressView("Loading your rewards…")
+                    .tint(store.theme.accentColor)
+                    .padding(18)
+                    .background(store.theme.cardColor, in: RoundedRectangle(cornerRadius: 16))
+            }
         }
+        .task { store.start() }
         .preferredColorScheme(.dark)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    // MARK: Points
+    // MARK: Points balance
+
     private var pointsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("SPAWNE POINTS")
@@ -157,113 +155,112 @@ struct RewardsView: View {
             HStack {
                 Image(systemName: "link.circle")
                     .font(.system(size: 26, weight: .light))
-                    .foregroundColor(.white)
-                Text(points.formatted())
+                    .foregroundColor(store.theme.secondaryAccentColor)
+
+                Text(store.points.formatted())
                     .font(.system(size: 32, weight: .bold))
                     .foregroundColor(.white)
+
                 Spacer()
-                Button { } label: {
+
+                NavigationLink {
+                    DailyDropView()
+                } label: {
                     HStack(spacing: 4) {
-                        Text("History")
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        Text("Earn SP")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
                     }
-                    .font(.system(size: 12))
-                    .foregroundColor(PT.textSecondary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(store.theme.secondaryAccentColor)
                 }
             }
+
+            Text("Your balance is saved to your Spawne account.")
+                .font(.system(size: 10))
+                .foregroundColor(PT.textSecondary)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color(red: 0.14, green: 0.10, blue: 0.28),
-                             Color(red: 0.08, green: 0.07, blue: 0.16)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-        )
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .stroke(PT.purple.opacity(0.35), lineWidth: 1))
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: Unlocked rewards
-    private var unlockedSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionTitle("Unlocked rewards")
-
-            if unclaimed.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundColor(PT.textSecondary)
-                    Text("All unlocked rewards claimed")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.9))
-                    Text("Keep your streak active for the next drop.")
-                        .font(.system(size: 10))
-                        .foregroundColor(PT.textSecondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .fill(
+                    LinearGradient(
+                        colors: [store.theme.glowColor.opacity(0.30), store.theme.cardColor],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
                 )
-            } else {
-                ForEach(unclaimed) { item in
-                    HStack(spacing: 12) {
-                        RewardArt(colors: item.colors)
-                            .frame(width: 56, height: 56)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
-                            Text("Ready to claim").font(.system(size: 11)).foregroundColor(PT.textSecondary)
-                        }
-                        Spacer()
-                        Button("Claim") { claim(item) }
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 36)
-                            .background(Capsule().fill(PT.accent))
-                    }
-                    .padding(10)
-                    .ptCard(radius: 18)
-                }
-            }
-        }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(store.theme.accentColor.opacity(0.35), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: Collection
+
     private var collectionSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Your collection")
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(collection) { item in
-                    tile(item,
-                         subtitle: item.id == equippedID ? "Claimed · Equipped" : "Claimed",
-                         locked: false) { equippedID = item.id }
+
+            if ownedThemes.isEmpty {
+                emptyCollection
+            } else {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(ownedThemes) { theme in
+                        themeTile(
+                            theme,
+                            isOwned: true,
+                            isEquipped: store.equippedThemeID == theme.id,
+                            canAfford: true
+                        )
+                    }
                 }
             }
         }
+    }
+
+    private var emptyCollection: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "shippingbox")
+                .font(.system(size: 22))
+                .foregroundColor(PT.textSecondary)
+            Text("Your collection is waiting")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.white)
+            Text("Unlock a theme from the shop to customise Spawne.")
+                .font(.system(size: 10))
+                .foregroundColor(PT.textSecondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .ptCard(radius: 18)
     }
 
     // MARK: Shop
+
     private var shopSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Rewards shop")
+
             LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(shop) { item in
-                    let canAfford = points >= item.cost
-                    tile(item,
-                         subtitle: "\(item.cost.formatted()) SP",
-                         locked: !canAfford) { buy(item) }
-                        .accessibilityHint(canAfford ? "Buy for \(item.cost) points" : "Locked. Not enough points")
+                ForEach(shopThemes) { theme in
+                    themeTile(
+                        theme,
+                        isOwned: false,
+                        isEquipped: false,
+                        canAfford: store.points >= theme.cost
+                    )
                 }
             }
         }
     }
 
-    // MARK: Helpers
+    // MARK: Reusable UI
+
     private func sectionTitle(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 20, weight: .semibold))
@@ -271,14 +268,43 @@ struct RewardsView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func tile(_ item: RewardItem, subtitle: String, locked: Bool,
-                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func themeTile(
+        _ theme: RewardTheme,
+        isOwned: Bool,
+        isEquipped: Bool,
+        canAfford: Bool
+    ) -> some View {
+        let subtitle: String = {
+            if isEquipped { return "Claimed · Equipped" }
+            if isOwned { return "Tap to equip" }
+            return "\(theme.cost.formatted()) SP"
+        }()
+
+        return Button {
+            if isOwned {
+                equip(theme)
+            } else {
+                buy(theme)
+            }
+        } label: {
             VStack(alignment: .leading, spacing: 8) {
-                RewardArt(colors: item.colors, locked: locked)
+                RewardArt(colors: theme.previewColors, locked: !isOwned && !canAfford)
+                    .overlay(alignment: .topTrailing) {
+                        if isEquipped {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 19))
+                                .foregroundColor(.white)
+                                .padding(8)
+                        }
+                    }
+
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name).font(.system(size: 12, weight: .bold)).foregroundColor(.white)
-                    Text(subtitle).font(.system(size: 10)).foregroundColor(PT.textSecondary)
+                    Text(theme.name)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: isEquipped ? .bold : .regular))
+                        .foregroundColor(isEquipped ? store.theme.secondaryAccentColor : PT.textSecondary)
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 4)
@@ -288,21 +314,34 @@ struct RewardsView: View {
             .ptCard(radius: 18)
         }
         .buttonStyle(.plain)
+        .disabled(isEquipped || (!isOwned && !canAfford) || !store.isReady)
+        .accessibilityHint(
+            isEquipped ? "This theme is already equipped."
+                : isOwned ? "Equip this theme."
+                : canAfford ? "Purchase this theme for \(theme.cost) points."
+                : "Not enough points to purchase this theme."
+        )
     }
 
-    private func claim(_ item: RewardItem) {
-        withAnimation(.easeInOut(duration: 0.25)) {
-            unclaimed.removeAll { $0.id == item.id }
-            collection.append(item)
+    // MARK: Actions
+
+    private func buy(_ theme: RewardTheme) {
+        Task {
+            do {
+                try await store.purchaseReward(theme)
+            } catch {
+                store.issue = error.localizedDescription
+            }
         }
     }
 
-    private func buy(_ item: RewardItem) {
-        guard points >= item.cost else { return }
-        withAnimation(.easeInOut(duration: 0.25)) {
-            points -= item.cost
-            collection.append(item)
-            shop.removeAll { $0.id == item.id }
+    private func equip(_ theme: RewardTheme) {
+        Task {
+            do {
+                try await store.equipReward(theme)
+            } catch {
+                store.issue = error.localizedDescription
+            }
         }
     }
 }

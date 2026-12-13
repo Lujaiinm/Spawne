@@ -5,6 +5,7 @@ import UIKit
 
 // MARK: - Profile
 struct ProfileView: View {
+    @ObservedObject private var dropStore = DropStore.shared
     @State private var profile = UserProfileModel()
     @State private var profileLoaded = false
     @State private var profileError: String?
@@ -52,7 +53,7 @@ struct ProfileView: View {
             .task { await loadProfile() }
         }
     }
-    
+
     private func loadProfile() async {
         profileError = nil
         do {
@@ -249,7 +250,7 @@ struct ProfileView: View {
                         "gift",
                         Color(red: 0.98, green: 0.68, blue: 0.35),
                         "Rewards & collections",
-                        "2 unclaimed items"
+                        "\(dropStore.points.formatted()) SP"
                     )
                 }
                 .buttonStyle(.plain)

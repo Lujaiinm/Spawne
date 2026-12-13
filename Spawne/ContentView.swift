@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
+    @ObservedObject private var store = DropStore.shared
+    @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
     @State private var activeDestination: PlayHubView.Destination?
@@ -27,27 +29,11 @@ struct ContentView: View {
             }
             .tag(1)
 
-            NavigationStack {
-                PlayHubView { destination in
-                    activeDestination = destination
+            PlayHubView(selectedTab: $selectedTab)
+                .tabItem {
+                    Label("Play", systemImage: "gamecontroller")
                 }
-                .navigationDestination(item: $activeDestination) { destination in
-                    switch destination {
-                    case .gameLibrary:
-                        DiscoverView()
-                    case .dailyDrop:
-                        DailyDropView()
-                    case .rewards:
-                        RewardsView()
-                    case .bracket:
-                        TournamentView(selectedTab: $selectedTab)
-                    }
-                }
-            }
-            .tabItem {
-                Label("Play", systemImage: "gamecontroller")
-            }
-            .tag(2)
+                .tag(2)
 
             MessagesView(requestedHandle: $requestedChatHandle)
                 .tabItem {
@@ -61,7 +47,24 @@ struct ContentView: View {
                 }
                 .tag(4)
         }
-        .tint(Color(red: 0.42, green: 0.17, blue: 0.85))
+        .tint(store.palette.first ?? PT.accent)
+        .task {
+            store.start()
+            while !Task.isCancelled {
+                store.refreshDay()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { store.refreshDay() }
+        }
+        .alert("Daily Drop & Rewards", isPresented: Binding(
+            get: { store.issue != nil },
+            set: { if !$0 { store.issue = nil } }
+        )) {
+            Button("Retry") { store.retry() }
+            Button("Close", role: .cancel) {}
+        } message: { Text(store.issue ?? "") }
         .preferredColorScheme(.dark)
     }
 }
