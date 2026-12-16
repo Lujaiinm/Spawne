@@ -162,7 +162,7 @@ struct ProfileView: View {
 
             HStack(alignment: .top) {
                 ProfilePhoto(url: profile.avatarURL) {
-                    PTAvatar(size: 88, showPlus: true)
+                    PTAvatar(size: 88)
                 }
                 .frame(width: 88, height: 88)
                 .clipShape(Circle())
@@ -537,6 +537,9 @@ struct EditProfileView: View {
     @Binding var profile: UserProfileModel
     @State private var draft: UserProfileModel
     @State private var avatarItem: PhotosPickerItem?
+    @State private var avatarPreview: UIImage?
+    @State private var isLoadingAvatar = false
+    @State private var avatarError: String?
     @State private var bannerItem: PhotosPickerItem?
     @State private var uploadedAvatarURL: String?
     @State private var uploadedBannerURL: String?
@@ -607,8 +610,9 @@ struct EditProfileView: View {
                                 Task { await save() }
                             }
                             .padding(.top, 4)
+                            .disabled(isLoadingAvatar || avatarError != nil)
                         }
-                        .padding(.top, 34)
+                        .padding(.top, 24)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -617,7 +621,9 @@ struct EditProfileView: View {
                 .disabled(isSaving)
             }
         }
-        .onChange(of: avatarItem) { _, _ in uploadedAvatarURL = nil }
+        .task(id: avatarItem) {
+            await loadAvatarPreview(for: avatarItem)
+        }
         .onChange(of: bannerItem) { _, _ in uploadedBannerURL = nil }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
@@ -654,28 +660,70 @@ struct EditProfileView: View {
 
     private var photo: some View {
         VStack(spacing: 10) {
-            ProfilePhoto(url: uploadedAvatarURL ?? draft.avatarURL) {
-                PTAvatar(size: 88)
+            Group {
+                if let avatarPreview {
+                    Image(uiImage: avatarPreview)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ProfilePhoto(url: draft.avatarURL) {
+                        PTAvatar(size: 88)
+                    }
+                }
             }
             .frame(width: 88, height: 88)
             .clipShape(Circle())
+            .accessibilityHidden(true)
 
             PhotosPicker(selection: $avatarItem, matching: .images) {
-                HStack(spacing: 6) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 12, weight: .semibold))
+                Label(draft.avatarURL == nil && avatarPreview == nil ? "Add profile photo" : "Change profile photo",
+                      systemImage: "camera")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(draft.theme.tint.opacity(0.22), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(draft.theme.tint.opacity(0.60))
+                    }
+            }
+            .buttonStyle(.plain)
 
-                    Text(avatarItem == nil ? "Change photo" : "Photo selected")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundColor(PT.accent)
+            if isLoadingAvatar {
+                ProgressView("Loading photo…")
+                    .font(.footnote)
+            } else if let avatarError {
+                Text(avatarError)
+                    .font(.footnote)
+                    .foregroundStyle(PT.danger)
             }
         }
         .padding(.top, 18)
     }
 
+    private func loadAvatarPreview(for item: PhotosPickerItem?) async {
+        uploadedAvatarURL = nil
+        avatarPreview = nil
+        avatarError = nil
+        isLoadingAvatar = item != nil
+        guard let item else { return }
+
+        do {
+            let data = try await item.loadTransferable(type: Data.self)
+            guard !Task.isCancelled, avatarItem == item else { return }
+            guard let data, let image = UIImage(data: data) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            avatarPreview = image
+        } catch {
+            guard !Task.isCancelled, avatarItem == item else { return }
+            avatarError = "Couldn’t read this photo. Choose another one."
+        }
+        isLoadingAvatar = false
+    }
+
     private func save() async {
-        guard !isSaving else { return }
+        guard !isSaving, !isLoadingAvatar, avatarError == nil else { return }
         let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
             saveError = "Enter a display name."
