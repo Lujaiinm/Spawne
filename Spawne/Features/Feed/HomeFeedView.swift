@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct HomeFeedView: View {
-
     @Binding var selectedTab: Int
 
     @State private var showCreatePost = false
@@ -10,8 +9,9 @@ struct HomeFeedView: View {
     @State private var likedPosts: Set<UUID> = []
     @State private var savedPosts: Set<UUID> = []
     @State private var selectedPostID: SelectedPost?
-
     @State private var posts = FeedPost.samples
+    @State private var isLoading = false
+    @State private var feedError: String?
 
     private let purple = Color(red: 0.42, green: 0.17, blue: 0.85)
     private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
@@ -40,7 +40,6 @@ struct HomeFeedView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 22) {
-
                         header
                         searchBar
                         storiesSection
@@ -48,11 +47,24 @@ struct HomeFeedView: View {
                         tournamentCard
                         feedHeader
 
+                        if let feedError {
+                            Text(feedError)
+                                .font(.system(size: 11))
+                                .foregroundColor(.red)
+                        }
+
+                        if isLoading {
+                            ProgressView()
+                                .tint(mint)
+                                .frame(maxWidth: .infinity)
+                                .padding()
+                        }
+
                         ForEach(filteredPosts) { post in
                             postCard(post)
                         }
 
-                        if filteredPosts.isEmpty {
+                        if filteredPosts.isEmpty && !isLoading {
                             emptySearch
                         }
 
@@ -64,17 +76,180 @@ struct HomeFeedView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .task {
+                await loadPosts()
+            }
+            .refreshable {
+                await loadPosts()
+            }
             .sheet(isPresented: $showCreatePost) {
-                CreatePostView()
-                    .preferredColorScheme(.dark)
+                CreatePostView { content, game in
+                    await publishPost(content: content, game: game)
+                }
+                .preferredColorScheme(.dark)
             }
             .sheet(item: $selectedPostID) { selected in
                 if let index = posts.firstIndex(where: { $0.id == selected.id }) {
                     CommentsSheet(post: posts[index]) { newComment in
-                        posts[index].comments.append(newComment)
+                        await addComment(newComment, to: posts[index])
                     }
                     .preferredColorScheme(.dark)
                 }
+            }
+        }
+    }
+
+    // MARK: - Firebase
+
+    @MainActor
+    private func loadPosts() async {
+        isLoading = true
+        feedError = nil
+
+        do {
+            let fetchedPosts = try await DatabaseService.shared.fetchPosts()
+            posts = fetchedPosts
+
+            let postIDs = fetchedPosts.compactMap { $0.firestoreID }
+
+            let likedIDs = try await DatabaseService.shared
+                .fetchLikedPostIDs(postIDs: postIDs)
+
+            let bookmarkedIDs = try await DatabaseService.shared
+                .fetchBookmarkedPostIDs(postIDs: postIDs)
+
+            likedPosts = Set(
+                fetchedPosts.compactMap { post in
+                    guard let id = post.firestoreID,
+                          likedIDs.contains(id) else {
+                        return nil
+                    }
+                    return post.id
+                }
+            )
+
+            savedPosts = Set(
+                fetchedPosts.compactMap { post in
+                    guard let id = post.firestoreID,
+                          bookmarkedIDs.contains(id) else {
+                        return nil
+                    }
+                    return post.id
+                }
+            )
+
+        } catch {
+            feedError = "Couldn't load posts. Please try again."
+            print("Error loading posts: \(error.localizedDescription)")
+        }
+
+        isLoading = false
+    }
+
+    @MainActor
+    private func publishPost(content: String, game: String) async -> Bool {
+        do {
+            try await DatabaseService.shared.createPost(
+                authorName: "Nova",
+                content: content,
+                game: game
+            )
+
+            await loadPosts()
+            return true
+
+        } catch {
+            feedError = "Couldn't publish your post."
+            print("Error creating post: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @MainActor
+    private func addComment(_ comment: String, to post: FeedPost) async -> Bool {
+        guard let firestoreID = post.firestoreID else {
+            feedError = "This sample post cannot receive saved comments."
+            return false
+        }
+
+        do {
+            try await DatabaseService.shared.addComment(
+                postId: firestoreID,
+                authorName: "Nova",
+                text: comment
+            )
+
+            await loadPosts()
+            return true
+
+        } catch {
+            feedError = "Couldn't add your comment."
+            print("Error adding comment: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    @MainActor
+    private func toggleLike(for post: FeedPost) {
+        guard let firestoreID = post.firestoreID else { return }
+
+        let wasLiked = likedPosts.contains(post.id)
+
+        if wasLiked {
+            likedPosts.remove(post.id)
+        } else {
+            likedPosts.insert(post.id)
+        }
+
+        Task {
+            do {
+                try await DatabaseService.shared.toggleLike(
+                    postId: firestoreID,
+                    isLiked: wasLiked
+                )
+
+                await loadPosts()
+
+            } catch {
+                if wasLiked {
+                    likedPosts.insert(post.id)
+                } else {
+                    likedPosts.remove(post.id)
+                }
+
+                feedError = "Couldn't update like."
+                print(error.localizedDescription)
+            }
+        }
+    }
+
+    @MainActor
+    private func toggleBookmark(for post: FeedPost) {
+        guard let firestoreID = post.firestoreID else { return }
+
+        let wasSaved = savedPosts.contains(post.id)
+
+        if wasSaved {
+            savedPosts.remove(post.id)
+        } else {
+            savedPosts.insert(post.id)
+        }
+
+        Task {
+            do {
+                try await DatabaseService.shared.toggleBookmark(
+                    postId: firestoreID,
+                    isBookmarked: wasSaved
+                )
+            } catch {
+                if wasSaved {
+                    savedPosts.insert(post.id)
+                } else {
+                    savedPosts.remove(post.id)
+                }
+
+                feedError = "Couldn't save this post."
+                print(error.localizedDescription)
             }
         }
     }
@@ -382,7 +557,6 @@ struct HomeFeedView: View {
 
     private func postCard(_ post: FeedPost) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-
             HStack(spacing: 10) {
                 Circle()
                     .fill(post.avatarColor.opacity(0.25))
@@ -414,16 +588,19 @@ struct HomeFeedView: View {
                 Spacer()
 
                 Button {
-                    if savedPosts.contains(post.id) {
-                        savedPosts.remove(post.id)
-                    } else {
-                        savedPosts.insert(post.id)
-                    }
+                    toggleBookmark(for: post)
                 } label: {
-                    Image(systemName: savedPosts.contains(post.id) ? "bookmark.fill" : "bookmark")
-                        .font(.system(size: 17))
-                        .foregroundColor(savedPosts.contains(post.id) ? mint : .gray)
+                    Image(
+                        systemName: savedPosts.contains(post.id)
+                        ? "bookmark.fill"
+                        : "bookmark"
+                    )
+                    .font(.system(size: 17))
+                    .foregroundColor(
+                        savedPosts.contains(post.id) ? mint : .gray
+                    )
                 }
+                .buttonStyle(.plain)
             }
 
             Text(post.content)
@@ -473,7 +650,7 @@ struct HomeFeedView: View {
                 Image(systemName: "heart.fill")
                     .foregroundColor(.pink)
 
-                Text("\(post.likes + (likedPosts.contains(post.id) ? 1 : 0)) likes")
+                Text("\(post.likes) likes")
                     .foregroundColor(.gray)
 
                 Text("·")
@@ -491,11 +668,7 @@ struct HomeFeedView: View {
 
             HStack {
                 Button {
-                    if likedPosts.contains(post.id) {
-                        likedPosts.remove(post.id)
-                    } else {
-                        likedPosts.insert(post.id)
-                    }
+                    toggleLike(for: post)
                 } label: {
                     actionLabel(
                         icon: likedPosts.contains(post.id) ? "heart.fill" : "heart",
@@ -605,7 +778,9 @@ struct SelectedPost: Identifiable {
 // MARK: Feed Post Model
 
 struct FeedPost: Identifiable {
-    let id = UUID()
+    let id: UUID
+    var firestoreID: String?
+
     let author: String
     let initials: String
     let game: String
@@ -619,8 +794,39 @@ struct FeedPost: Identifiable {
     let verified: Bool
     let isFollowing: Bool
 
-    static let samples: [FeedPost] = [
+    init(
+        id: UUID = UUID(),
+        firestoreID: String? = nil,
+        author: String,
+        initials: String,
+        game: String,
+        time: String,
+        content: String,
+        likes: Int,
+        comments: [String],
+        imageSymbol: String,
+        avatarColor: Color,
+        gradientColors: [Color],
+        verified: Bool,
+        isFollowing: Bool
+    ) {
+        self.id = id
+        self.firestoreID = firestoreID
+        self.author = author
+        self.initials = initials
+        self.game = game
+        self.time = time
+        self.content = content
+        self.likes = likes
+        self.comments = comments
+        self.imageSymbol = imageSymbol
+        self.avatarColor = avatarColor
+        self.gradientColors = gradientColors
+        self.verified = verified
+        self.isFollowing = isFollowing
+    }
 
+    static let samples: [FeedPost] = [
         FeedPost(
             author: "Lujain",
             initials: "LJ",
@@ -638,7 +844,6 @@ struct FeedPost: Identifiable {
             verified: true,
             isFollowing: true
         ),
-
         FeedPost(
             author: "Noor",
             initials: "N",
@@ -656,7 +861,6 @@ struct FeedPost: Identifiable {
             verified: false,
             isFollowing: true
         ),
-
         FeedPost(
             author: "Ahmed",
             initials: "AH",
@@ -681,13 +885,25 @@ struct FeedPost: Identifiable {
 
 struct CommentsSheet: View {
     let post: FeedPost
-    let onAdd: (String) -> Void
+    let onAdd: (String) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var commentText = ""
+    @State private var comments: [String]
+    @State private var isSending = false
+    @State private var errorMessage: String?
 
     private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
     private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
+
+    init(
+        post: FeedPost,
+        onAdd: @escaping (String) async -> Bool
+    ) {
+        self.post = post
+        self.onAdd = onAdd
+        _comments = State(initialValue: post.comments)
+    }
 
     var body: some View {
         NavigationStack {
@@ -705,14 +921,14 @@ struct CommentsSheet: View {
                             Divider()
                                 .overlay(Color.white.opacity(0.1))
 
-                            if post.comments.isEmpty {
+                            if comments.isEmpty {
                                 Text("No comments yet. Be the first to comment!")
                                     .font(.system(size: 12))
                                     .foregroundColor(.gray)
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 30)
                             } else {
-                                ForEach(Array(post.comments.enumerated()), id: \.offset) { index, comment in
+                                ForEach(Array(comments.enumerated()), id: \.offset) { index, comment in
                                     HStack(alignment: .top, spacing: 10) {
                                         Circle()
                                             .fill(Color.purple.opacity(0.3))
@@ -740,6 +956,12 @@ struct CommentsSheet: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 13))
                                 }
                             }
+
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.red)
+                            }
                         }
                         .padding(18)
                     }
@@ -753,21 +975,28 @@ struct CommentsSheet: View {
                             .clipShape(Capsule())
 
                         Button {
-                            let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                            guard !trimmed.isEmpty else { return }
-
-                            onAdd(trimmed)
-                            commentText = ""
-                            dismiss()
+                            Task {
+                                await sendComment()
+                            }
                         } label: {
-                            Image(systemName: "paperplane.fill")
-                                .font(.system(size: 17))
-                                .foregroundColor(.black)
-                                .frame(width: 44, height: 44)
-                                .background(mint)
-                                .clipShape(Circle())
+                            Group {
+                                if isSending {
+                                    ProgressView()
+                                        .tint(.black)
+                                } else {
+                                    Image(systemName: "paperplane.fill")
+                                        .font(.system(size: 17))
+                                }
+                            }
+                            .foregroundColor(.black)
+                            .frame(width: 44, height: 44)
+                            .background(mint)
+                            .clipShape(Circle())
                         }
+                        .disabled(
+                            commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || isSending
+                        )
                     }
                     .padding(15)
                 }
@@ -784,6 +1013,29 @@ struct CommentsSheet: View {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func sendComment() async {
+        let trimmed = commentText.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !trimmed.isEmpty else { return }
+
+        isSending = true
+        errorMessage = nil
+
+        let success = await onAdd(trimmed)
+
+        if success {
+            comments.append(trimmed)
+            commentText = ""
+        } else {
+            errorMessage = "Couldn't add your comment. Please try again."
+        }
+
+        isSending = false
     }
 }
 

@@ -4,6 +4,7 @@ import PhotosUI
 import UIKit
 
 // MARK: - Profile
+
 struct ProfileView: View {
     @ObservedObject private var dropStore = DropStore.shared
     @State private var profile = UserProfileModel()
@@ -15,6 +16,10 @@ struct ProfileView: View {
     // Screen-Time Guardian
     @State private var dailyLimit = 3.0
     @State private var guardianEnabled = true
+    @State private var guardianSettingsLoaded = false
+    @State private var isSavingGuardian = false
+    @State private var guardianError: String?
+    @State private var guardianSaveTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -49,8 +54,10 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
             }
-            .task { await loadActivityStatus() }
             .task { await loadProfile() }
+            .task { await loadProfileSettings() }
+            .onChange(of: dailyLimit) { _, _ in scheduleGuardianSave() }
+            .onChange(of: guardianEnabled) { _, _ in scheduleGuardianSave() }
         }
     }
 
@@ -64,30 +71,88 @@ struct ProfileView: View {
         }
     }
 
+
     @MainActor
-    private func loadActivityStatus() async {
+    private func loadProfileSettings() async {
         do {
-            let uid = try await AuthService.shared
-                .signInIfNeeded()
+            let uid = try await AuthService.shared.signInIfNeeded()
 
             let document = try await Firestore.firestore()
                 .collection("users")
                 .document(uid)
                 .getDocument()
 
-            if let savedStatus = document.data()?["status"] as? String,
-               let status = PlayerActivityStatus(rawValue: savedStatus) {
+            let data = document.data() ?? [:]
 
+            if let savedStatus = data["status"] as? String,
+               let status = PlayerActivityStatus(rawValue: savedStatus) {
                 activityStatus = status
             }
 
+            if let savedLimit = data["dailyScreenTimeLimit"] as? Double {
+                dailyLimit = min(max(savedLimit, 1), 8)
+            }
+
+            if let savedGuardian = data["guardianEnabled"] as? Bool {
+                guardianEnabled = savedGuardian
+            }
+
+            guardianSettingsLoaded = true
+
         } catch {
-            print("Error loading activity status: \(error.localizedDescription)")
+            guardianSettingsLoaded = true
+            guardianError = "Couldn't load your settings."
+            print("Error loading profile settings: \(error.localizedDescription)")
         }
     }
 
+    // MARK: - Schedule Save
+
+    private func scheduleGuardianSave() {
+        guard guardianSettingsLoaded else { return }
+
+        guardianSaveTask?.cancel()
+
+        guardianSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+
+            guard !Task.isCancelled else { return }
+
+            await saveGuardianSettings()
+        }
+    }
+
+    // MARK: - Save Screen-Time Settings
+
+    @MainActor
+    private func saveGuardianSettings() async {
+        guard guardianSettingsLoaded else { return }
+
+        isSavingGuardian = true
+        guardianError = nil
+
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+
+            try await Firestore.firestore()
+                .collection("users")
+                .document(uid)
+                .setData([
+                    "dailyScreenTimeLimit": dailyLimit,
+                    "guardianEnabled": guardianEnabled
+                ], merge: true)
+
+            isSavingGuardian = false
+
+        } catch {
+            isSavingGuardian = false
+            guardianError = "Couldn't save your settings. Please try again."
+            print("Error saving Screen-Time settings: \(error.localizedDescription)")
+        }
+    }
 
     // MARK: Player card
+
     private var playerCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             ProfilePhoto(url: profile.bannerURL) {
@@ -222,6 +287,7 @@ struct ProfileView: View {
     }
 
     // MARK: Player overview
+
     private var playerOverview: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Player overview")
@@ -327,9 +393,9 @@ struct ProfileView: View {
     }
 
     // MARK: Screen-Time Guardian
+
     private var screenTimeGuardian: some View {
         VStack(alignment: .leading, spacing: 16) {
-
             HStack(spacing: 10) {
                 Image(systemName: "clock.fill")
                     .foregroundColor(PT.accent)
@@ -337,6 +403,18 @@ struct ProfileView: View {
                 Text("Screen-Time Guardian")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(.white)
+
+                Spacer()
+
+                if isSavingGuardian {
+                    ProgressView()
+                        .tint(PT.accent)
+                        .scaleEffect(0.8)
+                } else if guardianSettingsLoaded && guardianError == nil {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                        .font(.system(size: 15))
+                }
             }
 
             Text("Manage your gaming time and build healthy habits.")
@@ -361,6 +439,15 @@ struct ProfileView: View {
                 step: 0.5
             )
             .tint(PT.accent)
+            .disabled(!guardianEnabled || !guardianSettingsLoaded)
+
+            HStack {
+                Text("1 hour")
+                Spacer()
+                Text("8 hours")
+            }
+            .font(.system(size: 10))
+            .foregroundColor(PT.textSecondary)
 
             divider
 
@@ -370,18 +457,29 @@ struct ProfileView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white)
 
-                    Text("Receive reminders when you reach your limit.")
+                    Text("Enable your screen-time settings.")
                         .font(.system(size: 11))
                         .foregroundColor(PT.textSecondary)
                 }
             }
             .tint(PT.accent)
+            .disabled(!guardianSettingsLoaded)
+
+            if let guardianError {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.circle.fill")
+
+                    Text(guardianError)
+                        .font(.system(size: 11))
+                }
+                .foregroundColor(.red)
+            }
 
             HStack(spacing: 8) {
                 Image(systemName: "info.circle.fill")
                     .foregroundColor(PT.accent)
 
-                Text("Take breaks and enjoy a balanced gaming experience!")
+                Text("Your preferences are saved to your account. Actual device usage tracking requires Apple's Screen Time permissions.")
                     .font(.system(size: 11))
                     .foregroundColor(PT.textSecondary)
             }
@@ -391,6 +489,7 @@ struct ProfileView: View {
     }
 
     // MARK: Favorite games
+
     private var favoriteGames: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Favorite games")
@@ -433,6 +532,7 @@ struct ProfileView: View {
 }
 
 // MARK: - Edit profile
+
 struct EditProfileView: View {
     @Binding var profile: UserProfileModel
     @State private var draft: UserProfileModel
@@ -711,6 +811,7 @@ private extension ProfileTheme {
 }
 
 // MARK: - Labeled text field
+
 struct PTField: View {
     let label: String
     @Binding var text: String
