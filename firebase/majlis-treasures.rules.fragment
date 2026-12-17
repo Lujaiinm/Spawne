@@ -1,0 +1,71 @@
+// ADD inside the existing match /databases/{database}/documents block.
+// Do NOT replace your group's rules. This fragment covers only the two NEW paths.
+match /users/{uid}/majlisProgress/{eventId} {
+  function owner() {
+    return request.auth != null && request.auth.uid == uid;
+  }
+  function validRoom(id) {
+    return id in ['majlis-gaming', 'majlis-late-night', 'majlis-bahrain'];
+  }
+  function isSeated(id) {
+    let room = get(/databases/$(database)/documents/lobbies/$(id)).data;
+    return room.kind == 'majlis' && uid in room.members;
+  }
+  function validMessage(id, mid) {
+    let message = get(/databases/$(database)/documents/chats/$(id)/messages/$(mid)).data;
+    return message.senderId == uid && message.createdAt is timestamp
+      && (eventId == 'first-chat' || (eventId == 'hospitality' &&
+          message.text in ['🥟 Shared samboosa with the Majlis!', '☕ Served Arabic coffee to the Majlis!']));
+  }
+  function validEvent() {
+    let d = request.resource.data;
+    return d.keys().hasAll(['roomId', 'messageId', 'createdAt'])
+      && d.keys().hasOnly(['roomId', 'messageId', 'createdAt'])
+      && d.roomId is string && validRoom(d.roomId)
+      && d.messageId is string && d.createdAt == request.time
+      && ((eventId == d.roomId && d.messageId == '' && isSeated(d.roomId))
+        || (eventId in ['first-chat', 'hospitality']
+          && d.messageId.matches('[A-Za-z0-9_-]{1,128}')
+          && validMessage(d.roomId, d.messageId)));
+  }
+  allow get, list: if owner();
+  allow create: if owner() && validEvent();
+  allow update, delete: if false;
+}
+
+match /users/{uid}/majlisSettings/{settingId} {
+  function owner() {
+    return request.auth != null && request.auth.uid == uid;
+  }
+  function hasEvent(event) {
+    return exists(/databases/$(database)/documents/users/$(uid)/majlisProgress/$(event));
+  }
+  // At most five distinct document lookups per decoration write.
+  function owned(items) {
+    let gaming = hasEvent('majlis-gaming');
+    let night = hasEvent('majlis-late-night');
+    let bahrain = hasEvent('majlis-bahrain');
+    let chat = hasEvent('first-chat');
+    let hospitality = hasEvent('hospitality');
+    let one = gaming || night || bahrain;
+    let two = (gaming && night) || (gaming && bahrain) || (night && bahrain);
+    let three = gaming && night && bahrain;
+    return (!('samboosa' in items) || one)
+      && (!('dates' in items) || two)
+      && (!('dallah' in items) || chat)
+      && (!('bukhoor' in items) || three)
+      && (!('cushion' in items) || hospitality)
+      && (!('lantern' in items) || (three && chat && hospitality));
+  }
+  function validSettings() {
+    let d = request.resource.data;
+    return d.keys().hasAll(['items', 'updatedAt']) && d.keys().hasOnly(['items', 'updatedAt'])
+      && d.items is list && d.items.size() <= 6
+      && d.items.size() == d.items.toSet().size()
+      && d.items.hasOnly(['samboosa', 'dates', 'dallah', 'bukhoor', 'cushion', 'lantern'])
+      && d.updatedAt == request.time && owned(d.items);
+  }
+  allow get: if owner() && settingId == 'decoration';
+  allow create, update: if owner() && settingId == 'decoration' && validSettings();
+  allow list, delete: if false;
+}

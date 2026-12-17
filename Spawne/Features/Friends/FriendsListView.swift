@@ -1,252 +1,310 @@
-//
-//  FriendsListView.swift
-//  Spawne
-//
-//  Created by Lujain Saleh on 29/11/2026.
-// Editted by Aesha Janahi on Dec 3
-
+// Sprint 3 — Feature 2: Friends. Existing callback API retained.
 import SwiftUI
 
+enum SocialListFilter: String, CaseIterable {
+    case friends = "Friends", requests = "Requests", discover = "Discover"
+    case followers = "Followers", following = "Following"
+}
+
 struct FriendsListView: View {
+    @Environment(\.dismiss) private var dismiss
     private let onJoin: ((String) -> Void)?
     private let onMessage: ((String) -> Void)?
+    private let showsBackButton: Bool
 
-    init(
-        onJoin: ((String) -> Void)? = nil,
-        onMessage: ((String) -> Void)? = nil
-    ) {
+    init(onJoin: ((String) -> Void)? = nil,
+         onMessage: ((String) -> Void)? = nil,
+         showsBackButton: Bool = false, initialFilter: SocialListFilter = .friends) {
         self.onJoin = onJoin
         self.onMessage = onMessage
-    }
-
-    private enum Filter: String, CaseIterable {
-        case friends = "Friends"
-        case requests = "Requests"
-        case discover = "Discover"
+        self.showsBackButton = showsBackButton
+        _filter = State(initialValue: initialFilter)
     }
 
     private typealias Player = FriendPlayer
     @StateObject private var social = FriendsService()
     @State private var search = ""
-    @State private var filter = Filter.friends
+    @State private var filter: SocialListFilter = .friends
+    @StateObject private var follow = FollowService()
     @State private var feedback: String?
     @State private var sharingCard = false
+    @State private var confirmSharing = false
+    @State private var shareNotice: String?
 
-    private var friends: [Player] {
-        social.players.filter { social.connections[$0.id] == .friend }
-    }
-
-    private var requests: [Player] {
-        social.players.filter { social.connections[$0.id] == .incoming }
-    }
-
+    private var friends: [Player] { social.players.filter { social.connections[$0.id] == .friend } }
+    private var requests: [Player] { social.players.filter { social.connections[$0.id] == .incoming } }
     private var discoveries: [Player] {
-        social.players.filter {
-            social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing
-        }
+        social.players.filter { social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing }
     }
-
-    private var sentRequests: Set<String> {
-        Set(social.connections.filter { $0.value == .outgoing }.keys)
-    }
-
+    private var sentRequests: Set<String> { Set(social.connections.filter { $0.value == .outgoing }.keys) }
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
     private let accent = Color(red: 0.43, green: 0.66, blue: 1)
-
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isFollowTab: Bool { filter == .followers || filter == .following }
+    private func followPlayers(_ ids: Set<String>) -> [Player] {
+        let byID = Dictionary(uniqueKeysWithValues: social.players.map { ($0.id, $0) })
+        return ids.sorted().map { id in
+            byID[id] ?? FriendPlayer(id: id, name: "Unavailable player", handle: "", activity: "Card no longer visible", isPlaying: false)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     private var results: [Player] {
         let players: [Player]
         switch filter {
         case .friends: players = friends
         case .requests: players = requests
         case .discover: players = discoveries
+        case .followers: players = followPlayers(follow.followers)
+        case .following: players = followPlayers(follow.following)
         }
-
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return players.filter {
-            query.isEmpty ||
-            "\($0.name) \($0.handle)".localizedCaseInsensitiveContains(query)
-        }
+        return players.filter { query.isEmpty || "\($0.name) \($0.handle)".localizedCaseInsensitiveContains(query) }
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("FRIENDS & ACTIVITY")
-                        .font(.caption2.bold()).tracking(1.5)
-                        .foregroundStyle(.secondary)
-                    Text("Your circle").font(.title2.bold())
+                HStack(spacing: 12) {
+                    if showsBackButton {
+                        Button { dismiss() } label: {
+                            Image(systemName: "arrow.left").frame(width: 44, height: 44)
+                                .background(card, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back to profile")
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("FRIENDS & ACTIVITY").font(.caption2.bold()).tracking(1.5).foregroundStyle(.secondary)
+                        Text("Your circle").font(.title2.bold())
+                    }
                 }
 
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search players or gamertags", text: $search)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("Clear search")
+                    }
                 }
-                .padding(13)
-                .background(card, in: RoundedRectangle(cornerRadius: 14))
+                .padding(13).background(card, in: RoundedRectangle(cornerRadius: 14))
 
-                Picker("Social filter", selection: $filter) {
-                    Text("Friends \(friends.count)").tag(Filter.friends)
-                    Text("Requests \(requests.count)").tag(Filter.requests)
-                    Text("Discover").tag(Filter.discover)
+                // Two rows avoid truncating five tabs on a narrow iPhone.
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        filterButton(.friends, count: social.isReady ? friends.count : nil)
+                        filterButton(.requests, count: social.isReady ? requests.count : nil)
+                        filterButton(.discover)
+                    }
+                    HStack(spacing: 6) {
+                        filterButton(.followers, count: follow.isReady ? follow.followers.count : nil)
+                        filterButton(.following, count: follow.isReady ? follow.following.count : nil)
+                    }
                 }
-                .pickerStyle(.segmented)
 
-                if filter == .discover && !social.hasSharedCard {
-                    Button("Share my player card") {
-                        sharingCard = true
-                        Task {
-                            defer { sharingCard = false }
-                            do {
-                                try await social.sharePlayerCard()
-                                feedback = "Other signed-in players can now find your name and gamertag."
-                            } catch {
-                                feedback = error.localizedDescription
-                            }
+                if let error = social.loadError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Could not load your circle", systemImage: "exclamationmark.circle")
+                            .font(.headline)
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                        Button("Retry") { social.retry() }.buttonStyle(.bordered).tint(accent)
+                    }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(card, in: RoundedRectangle(cornerRadius: 16))
+                } else if !social.isReady {
+                    ProgressView("Loading your circle…").frame(maxWidth: .infinity).padding(24)
+                } else if isFollowTab && !follow.isReady {
+                    if let error = follow.loadError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Could not load follows").font(.headline)
+                            Text(error).font(.footnote).foregroundStyle(.secondary)
+                            Button("Retry") { follow.retry() }.buttonStyle(.bordered)
+                        }.padding(14)
+                    } else { ProgressView("Loading follows…").padding(24) }
+                } else {
+                    if !isFollowTab, let error = follow.loadError {
+                        HStack {
+                            Text("Follow unavailable: \(error)").font(.caption).foregroundStyle(.secondary)
+                            Button("Retry") { follow.retry() }.buttonStyle(.bordered)
                         }
                     }
-                    .disabled(sharingCard)
-                    Text("Share your name and gamertag before sending friend requests.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                if results.isEmpty {
-                    Text(search.isEmpty ? "Nobody to show yet." : "No matching players.")
-                        .foregroundStyle(.secondary)
-                } else if filter == .friends {
-                    section("Playing now", players: results.filter(\.isPlaying))
-                    section("Online", players: results.filter { !$0.isPlaying })
-                } else {
-                    ForEach(results) { player in
-                        playerRow(player)
+                    if filter == .discover { shareCardPanel }
+                    if results.isEmpty {
+                        emptyState
+                    } else if filter == .friends {
+                        section("Playing", players: results.filter(\.isPlaying))
+                        // A non-playing public card is not proof of online presence.
+                        section("Other friends", players: results.filter { !$0.isPlaying })
+                    } else {
+                        ForEach(results) { player in playerRow(player) }
                     }
                 }
             }
-            .padding(16)
-            .frame(maxWidth: 580)
-            .frame(maxWidth: .infinity)
+            .padding(16).frame(maxWidth: 580).frame(maxWidth: .infinity)
         }
-        .onAppear { social.start() }
-        .onDisappear { social.stop() }
-        .onChange(of: social.errorMessage) { message in
-            if let message {
-                feedback = message
-                social.errorMessage = nil
-            }
+        .onAppear { social.start(); follow.start() }
+        .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
+        .onChange(of: follow.actionError) { _, message in
+            if let message { feedback = message; follow.actionError = nil }
+        }
+        .onChange(of: social.errorMessage) { _, message in
+            if let message { feedback = message; social.errorMessage = nil }
         }
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .environment(\.colorScheme, .dark)
-        .alert("Social", isPresented: Binding(
-            get: { feedback != nil },
-            set: { if !$0 { feedback = nil } }
-        )) {
-            Button("OK", role: .cancel) { feedback = nil }
+        .confirmationDialog(social.hasSharedCard ? "Refresh your public player card?" : "Share your public player card?",
+                            isPresented: $confirmSharing, titleVisibility: .visible) {
+            Button(social.hasSharedCard ? "Refresh card" : "Share card") { publishCard() }
+            Button("Cancel", role: .cancel) { }
         } message: {
-            Text(feedback ?? "")
+            Text("Signed-in Spawne players can find your name, gamertag and activity shown on your card. Your private profile document is not shared.")
+        }
+        .alert("Social", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
+            Button("OK", role: .cancel) { feedback = nil }
+        } message: { Text(feedback ?? "") }
+    }
+
+    private func filterButton(_ item: SocialListFilter, count: Int? = nil) -> some View {
+        Button { filter = item } label: {
+            Text(item.rawValue + (count.map { " \($0)" } ?? ""))
+                .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(filter == item ? accent.opacity(0.25) : card, in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(filter == item ? accent : .white)
+        }.buttonStyle(.plain)
+        .accessibilityAddTraits(filter == item ? .isSelected : [])
+    }
+
+    private var shareCardPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(social.hasSharedCard ? "Your player card is shared" : "Make your player card discoverable",
+                  systemImage: social.hasSharedCard ? "checkmark.seal" : "person.crop.rectangle")
+                .font(.subheadline.bold())
+            Text(social.hasSharedCard ? "Refresh your public card after editing your profile."
+                 : "Share your name, gamertag and activity so other signed-in players can find you. Sharing is required before you send requests or follow players.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if sharingCard { ProgressView("Saving card…") }
+            else {
+                Button(social.hasSharedCard ? "Refresh player card" : "Share my player card") { confirmSharing = true }
+                    .buttonStyle(.borderedProminent).tint(accent)
+            }
+            if let shareNotice { Text(shareNotice).font(.caption).foregroundStyle(.green) }
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func publishCard() {
+        guard !sharingCard, social.isReady else { return }
+        sharingCard = true
+        shareNotice = nil
+        Task {
+            defer { sharingCard = false }
+            do {
+                try await social.sharePlayerCard()
+                shareNotice = "Your public player card was saved."
+            } catch is CancellationError { }
+            catch { feedback = error.localizedDescription }
         }
     }
 
-    @ViewBuilder
-    private func section(_ title: String, players: [Player]) -> some View {
+    private var emptyState: some View {
+        let title: String
+        let detail: String
+        let icon: String
+        if !query.isEmpty {
+            title = "No matching players"; detail = "Try a different name or gamertag."; icon = "magnifyingglass"
+        } else {
+            switch filter {
+            case .friends:
+                title = "Your circle is empty"; detail = "Find players in Discover and send your first friend request."; icon = "person.2"
+            case .requests:
+                title = "No pending requests"; detail = "New incoming requests will appear here."; icon = "tray"
+            case .discover:
+                title = "No new players to show"; detail = "Players appear here when they share their player cards."; icon = "person.crop.circle.badge.plus"
+            case .followers:
+                title = "No followers yet"; detail = "Players who follow your public card appear here."; icon = "person.2"
+            case .following:
+                title = "Not following anyone yet"; detail = "Find a player in Discover and tap Follow."; icon = "person.badge.plus"
+            }
+        }
+        return VStack(spacing: 10) {
+            Image(systemName: icon).font(.title2).foregroundStyle(accent)
+            Text(title).font(.headline)
+            Text(detail).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if !query.isEmpty {
+                Button("Clear search") { search = "" }.buttonStyle(.bordered).tint(accent)
+            } else if filter == .friends || filter == .following {
+                Button("Discover players") { filter = .discover }.buttonStyle(.borderedProminent).tint(accent)
+            }
+        }.padding(24).frame(maxWidth: .infinity).background(card, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    @ViewBuilder private func section(_ title: String, players: [Player]) -> some View {
         if !players.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.headline).padding(.bottom, 4)
-                ForEach(players) { player in
-                    playerRow(player)
-                }
-            }
-            .padding(.top, 8)
+                ForEach(players) { player in playerRow(player) }
+            }.padding(.top, 8)
         }
     }
 
     private func playerRow(_ player: Player) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 10) {
-            ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(accent.opacity(0.15))
-                    .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
-                    .frame(width: 42, height: 42)
-
-                if filter == .friends {
-                    Circle().fill(accent).frame(width: 9, height: 9)
-                        .overlay { Circle().strokeBorder(card, lineWidth: 1.5) }
-                }
-            }
-            .accessibilityHidden(true)
-
+            Circle().fill(accent.opacity(0.15))
+                .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
+                .frame(width: 42, height: 42).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(player.name).font(.subheadline.bold())
-                Text("\(player.handle) · \(player.activity)")
+                Text(player.handle + (player.activity.isEmpty ? "" : " · \(player.activity)"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
-
             Spacer(minLength: 4)
-            actions(for: player)
+            actions(for: player).disabled(social.pendingPlayerIDs.contains(player.id))
         }
-        .padding(12)
-        .background(card, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
+        HStack {
+            Spacer()
+            followButton(player)
+        }
+        }.padding(12).background(card, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
     }
 
-    @ViewBuilder
-    private func actions(for player: Player) -> some View {
+    private func followButton(_ player: Player) -> some View {
+        let alreadyFollowing = follow.following.contains(player.id)
+        let visible = social.players.contains { $0.id == player.id }
+        return Button(alreadyFollowing ? "Unfollow" : (follow.followers.contains(player.id) ? "Follow back" : "Follow")) {
+            Task { await follow.setFollowing(!alreadyFollowing, playerID: player.id) }
+        }
+        .buttonStyle(.bordered).tint(accent)
+        .disabled(!follow.isReady || follow.pending.contains(player.id) || (!alreadyFollowing && (!social.hasSharedCard || !visible)))
+        .accessibilityHint(!follow.isReady ? "Follow data unavailable" : (!social.hasSharedCard && !alreadyFollowing ? "Share your card in Discover first" : ""))
+    }
+
+    @ViewBuilder private func actions(for player: Player) -> some View {
         switch filter {
         case .friends:
-            if player.isPlaying {
-                Button("Join") {
-                    if let onJoin {
-                        onJoin(player.handle)
-                    } else {
-                        feedback = "Selected \(player.name)’s squad."
-                    }
-                }
-                .buttonStyle(.bordered)
-                .tint(accent)
-            } else {
-                Button {
-                    if let onMessage {
-                        onMessage(player.handle)
-                    } else {
-                        feedback = "Selected \(player.name) for chat."
-                    }
-                } label: {
-                    Image(systemName: "bubble.left")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(accent)
-                .accessibilityLabel("Message \(player.name)")
+            if player.isPlaying, let onJoin {
+                Button("Play hub") { onJoin(player.handle) }.buttonStyle(.bordered).tint(accent)
+            } else if let onMessage {
+                Button { onMessage(player.handle) } label: { Image(systemName: "bubble.left") }
+                    .buttonStyle(.borderedProminent).tint(accent).accessibilityLabel("Message \(player.name)")
             }
-
             Menu {
-                Button("Remove friend", role: .destructive) {
-                    Task { await social.change(.remove, for: player) }
-                }
+                Button("Remove friend", role: .destructive) { Task { await social.change(.remove, for: player) } }
             } label: {
-                Image(systemName: "person.fill.xmark")
-                    .foregroundStyle(.pink)
-                    .frame(minWidth: 34, minHeight: 44)
-            }
-            .accessibilityLabel("Manage \(player.name)")
-
+                Image(systemName: "person.fill.xmark").foregroundStyle(.pink).frame(minWidth: 34, minHeight: 44)
+            }.accessibilityLabel("Manage \(player.name)")
         case .requests:
-            Button("Accept") {
-                Task { await social.change(.accept, for: player) }
-            }
-            .buttonStyle(.bordered)
-            .tint(accent)
-
+            Button("Accept") { Task { await social.change(.accept, for: player) } }
+                .buttonStyle(.bordered).tint(accent)
         case .discover:
             Button(sentRequests.contains(player.id) ? "Sent" : "Add") {
                 Task { await social.change(.send, for: player) }
-            }
-            .buttonStyle(.bordered)
-            .tint(accent)
-            .disabled(!social.hasSharedCard || sentRequests.contains(player.id))
+            }.buttonStyle(.bordered).tint(accent)
+                .disabled(!social.hasSharedCard || sentRequests.contains(player.id))
+        case .followers, .following:
+            EmptyView()
         }
     }
 }
