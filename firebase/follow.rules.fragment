@@ -1,0 +1,54 @@
+// Add both matches INSIDE match /databases/{database}/documents.
+// Do not replace the group's deployed rules. Review recursive overlaps (allows OR together).
+    match /users/{uid}/following/{targetUid} {
+      function mirror() {
+        return /databases/$(database)/documents/users/$(targetUid)/followers/$(uid);
+      }
+      function signedOwner() {
+        return request.auth != null && request.auth.uid == uid && uid != targetUid;
+      }
+      function publicEligible() {
+        return exists(/databases/$(database)/documents/spawnePlayersPublic/$(uid))
+          && exists(/databases/$(database)/documents/spawnePlayersPublic/$(targetUid))
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && exists(/databases/$(database)/documents/users/$(targetUid))
+          && get(/databases/$(database)/documents/users/$(uid)).data.get('isPrivate', false) != true
+          && get(/databases/$(database)/documents/users/$(targetUid)).data.get('isPrivate', false) != true;
+      }
+      function validNew() {
+        return request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.keys().hasAll(['createdAt'])
+          && request.resource.data.createdAt == request.time;
+      }
+      allow get, list: if request.auth != null && request.auth.uid == uid;
+      allow create: if signedOwner() && publicEligible() && validNew()
+        && existsAfter(mirror()) && getAfter(mirror()).data.createdAt == request.time;
+      allow delete: if signedOwner() && !existsAfter(mirror());
+      // No updates: following again must not overwrite the existing relationship.
+    }
+
+    match /users/{uid}/followers/{followerUid} {
+      function mirror() {
+        return /databases/$(database)/documents/users/$(followerUid)/following/$(uid);
+      }
+      function signedFollower() {
+        return request.auth != null && request.auth.uid == followerUid && uid != followerUid;
+      }
+      function publicEligible() {
+        return exists(/databases/$(database)/documents/spawnePlayersPublic/$(uid))
+          && exists(/databases/$(database)/documents/spawnePlayersPublic/$(followerUid))
+          && exists(/databases/$(database)/documents/users/$(uid))
+          && exists(/databases/$(database)/documents/users/$(followerUid))
+          && get(/databases/$(database)/documents/users/$(uid)).data.get('isPrivate', false) != true
+          && get(/databases/$(database)/documents/users/$(followerUid)).data.get('isPrivate', false) != true;
+      }
+      function validNew() {
+        return request.resource.data.keys().hasOnly(['createdAt'])
+          && request.resource.data.keys().hasAll(['createdAt'])
+          && request.resource.data.createdAt == request.time;
+      }
+      allow get, list: if request.auth != null && request.auth.uid == uid;
+      allow create: if signedFollower() && publicEligible() && validNew()
+        && existsAfter(mirror()) && getAfter(mirror()).data.createdAt == request.time;
+      allow delete: if signedFollower() && !existsAfter(mirror());
+    }
