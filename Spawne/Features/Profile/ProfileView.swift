@@ -12,6 +12,10 @@ struct ProfileView: View {
     @State private var profileError: String?
     @State private var showEdit = false
     @State private var showGuardian = false
+    @State private var libraryGames: [DiscoverView.Game]?
+    @State private var libraryError: String?
+    @State private var libraryListener: ListenerRegistration?
+    @State private var librarySession = UUID()
     @State private var activityStatus: PlayerActivityStatus = .online
 
     // Screen-Time Guardian
@@ -72,6 +76,12 @@ struct ProfileView: View {
             }
             .task { await loadProfile() }
             .task { await loadProfileSettings() }
+            .task { await observeLibrary() }
+            .onDisappear {
+                librarySession = UUID()
+                libraryListener?.remove()
+                libraryListener = nil
+            }
             .onChange(of: dailyLimit) { _, _ in scheduleGuardianSave() }
             .onChange(of: guardianEnabled) { _, _ in scheduleGuardianSave() }
         }
@@ -177,11 +187,30 @@ struct ProfileView: View {
             .frame(height: 120)
 
             HStack(alignment: .top) {
-                ProfilePhoto(url: profile.avatarURL) {
-                    PTAvatar(size: 88)
+                Button {
+                    showEdit = true
+                } label: {
+                    ProfilePhoto(url: profile.avatarURL) {
+                        PTAvatar(size: 88)
+                    }
+                    .frame(width: 88, height: 88)
+                    .clipShape(Circle())
+                    .overlay(alignment: .bottomTrailing) {
+                        if profile.avatarURL?.isEmpty != false {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 28, height: 28)
+                                .background(profile.theme.tint, in: Circle())
+                                .overlay { Circle().strokeBorder(dropStore.theme.cardColor, lineWidth: 2) }
+                                .offset(x: 3, y: 3)
+                        }
+                    }
+                    .contentShape(.interaction, Rectangle())
                 }
-                .frame(width: 88, height: 88)
-                .clipShape(Circle())
+                .buttonStyle(.plain)
+                .disabled(!profileLoaded)
+                .accessibilityLabel(profile.avatarURL?.isEmpty != false ? "Add profile photo" : "Edit profile photo")
                 .offset(y: -44)
 
                 Spacer()
@@ -299,7 +328,7 @@ struct ProfileView: View {
                         "books.vertical",
                         Color(red: 0.55, green: 0.50, blue: 0.98),
                         "Game library",
-                        "4 connected games"
+                        librarySubtitle
                     )
                 }
                 .buttonStyle(.plain)
@@ -497,43 +526,87 @@ struct ProfileView: View {
 
     // MARK: Favorite games
 
+    private var librarySubtitle: String {
+        if libraryError != nil { return "Open library to retry" }
+        guard let count = libraryGames?.count else { return "Loading library…" }
+        return count == 1 ? "1 game in your library" : "\(count) games in your library"
+    }
+
+    private func observeLibrary() async {
+        libraryListener?.remove()
+        libraryError = nil
+        let session = UUID()
+        librarySession = session
+
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            guard !Task.isCancelled, librarySession == session else { return }
+            libraryListener = DiscoverView.Game.libraryQuery(for: uid).addSnapshotListener { snapshot, error in
+                let games = snapshot.map(DiscoverView.Game.fromLibrarySnapshot)
+                let message = error?.localizedDescription
+                Task { @MainActor in
+                    guard librarySession == session, AuthService.shared.currentUserId == uid else { return }
+                    libraryGames = games
+                    libraryError = message
+                }
+            }
+        } catch {
+            guard !Task.isCancelled, librarySession == session else { return }
+            libraryGames = nil
+            libraryError = error.localizedDescription
+        }
+    }
+
     private var favoriteGames: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Favorite games")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundStyle(.white)
 
-            HStack(spacing: 12) {
-                Text("RL")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 54, height: 66)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.16, green: 0.32, blue: 0.85),
-                                        Color(red: 0.11, green: 0.20, blue: 0.58)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                    )
-
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .regular))
-                    .foregroundColor(.white.opacity(0.8))
-                    .frame(width: 54, height: 66)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(
-                                Color.white.opacity(0.25),
-                                style: StrokeStyle(lineWidth: 1, dash: [4, 4])
-                            )
-                    )
+            if libraryError != nil {
+                Text("Couldn’t load favorite games.")
+                    .foregroundStyle(PT.textSecondary)
+            } else if let libraryGames {
+                let favorites = libraryGames.filter(\.favorite)
+                if favorites.isEmpty {
+                    Text("Tap a heart in Game Library to add a favorite.")
+                        .foregroundStyle(PT.textSecondary)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(favorites) { game in
+                                NavigationLink {
+                                    DiscoverView(favoritesOnly: true, gameName: game.name)
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        Text(game.initials).font(.headline)
+                                        Text(game.name)
+                                            .font(.caption)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.center)
+                                    }
+                                    .foregroundStyle(.white)
+                                    .frame(width: 92, height: 76)
+                                    .background(
+                                        LinearGradient(colors: game.colors, startPoint: .topLeading,
+                                                       endPoint: .bottomTrailing),
+                                        in: RoundedRectangle(cornerRadius: 16)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(game.name)
+                            }
+                        }
+                    }
+                }
+            } else {
+                ProgressView("Loading favorites…")
             }
+
+            NavigationLink("Open Game Library") {
+                DiscoverView()
+            }
+            .font(.subheadline.weight(.semibold))
         }
     }
 }
