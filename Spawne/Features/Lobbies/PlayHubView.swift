@@ -7,7 +7,6 @@ struct PlayHubView: View {
         case gameLibrary, dailyDrop, rewards, bracket
     }
 
-    @Binding var selectedTab: Int
     @State private var activeDestination: Destination?
 
     private let service = LobbyService()
@@ -65,7 +64,7 @@ struct PlayHubView: View {
                 case .rewards:
                     RewardsView()
                 case .bracket:
-                    TournamentView(selectedTab: $selectedTab)
+                    TournamentView()
                 }
             }
         }

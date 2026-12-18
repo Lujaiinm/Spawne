@@ -29,9 +29,10 @@ final class AuthService {
         return try await task.value
     }
 
-    func canHostTournaments() async throws -> Bool {
-        guard let user = Auth.auth().currentUser else { return false }
-        let token = try await user.getIDTokenResult()
-        return token.claims["tournamentHost"] as? Bool == true
+    func tournamentAccess(refresh: Bool = false) async throws -> (canHost: Bool, isAdmin: Bool) {
+        guard let user = Auth.auth().currentUser else { return (false, false) }
+        let token = try await user.getIDTokenResult(forcingRefresh: refresh)
+        guard currentUserId == user.uid else { return (false, false) }
+        return (token.claims["tournamentHost"] as? Bool == true, token.claims["admin"] as? Bool == true)
     }
 }

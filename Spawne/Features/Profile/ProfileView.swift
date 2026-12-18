@@ -11,6 +11,7 @@ struct ProfileView: View {
     @State private var profileLoaded = false
     @State private var profileError: String?
     @State private var showEdit = false
+    @State private var showGuardian = false
     @State private var activityStatus: PlayerActivityStatus = .online
 
     // Screen-Time Guardian
@@ -41,7 +42,6 @@ struct ProfileView: View {
                                 }
                             }
                             playerOverview
-                            screenTimeGuardian
                             favoriteGames
                         }
                         .padding(.horizontal, 20)
@@ -53,6 +53,22 @@ struct ProfileView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
+            }
+            .sheet(isPresented: $showGuardian) {
+                NavigationStack {
+                    ScrollView {
+                        screenTimeGuardian
+                            .padding(20)
+                    }
+                    .background { PTBackground() }
+                    .navigationTitle("Screen-Time Guardian")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showGuardian = false }
+                        }
+                    }
+                }
             }
             .task { await loadProfile() }
             .task { await loadProfileSettings() }
@@ -255,13 +271,7 @@ struct ProfileView: View {
     }
 
     private var statsRow: some View {
-        HStack(spacing: 0) {
-            statCell("3", "Friends")
-            Rectangle().fill(PT.stroke).frame(width: 1)
-            statCell("5", "Followers")
-            Rectangle().fill(PT.stroke).frame(width: 1)
-            statCell("3", "Following")
-        }
+        ProfileFriendsStats()
         .frame(height: 58)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -271,19 +281,6 @@ struct ProfileView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(PT.stroke, lineWidth: 1)
         )
-    }
-
-    private func statCell(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 3) {
-            Text(value)
-                .font(.system(size: 18, weight: .bold))
-                .foregroundColor(.white)
-
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(PT.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: Player overview
@@ -337,21 +334,31 @@ struct ProfileView: View {
 
                 divider
 
-                overviewRow(
-                    "checkmark.shield",
-                    Color(red: 0.55, green: 0.75, blue: 0.95),
-                    "Screen-Time Guardian",
-                    "Manage your daily gaming limit below"
-                )
+                Button {
+                    showGuardian = true
+                } label: {
+                    overviewRow(
+                        "checkmark.shield",
+                        Color(red: 0.55, green: 0.75, blue: 0.95),
+                        "Screen-Time Guardian",
+                        "Daily limit and reminder settings"
+                    )
+                }
+                .buttonStyle(.plain)
 
                 divider
 
-                overviewRow(
-                    "gearshape",
-                    Color(red: 0.30, green: 0.80, blue: 0.90),
-                    "Host & Admin tools",
-                    "Tournaments, announcements, and moderation"
-                )
+                NavigationLink {
+                    TournamentView(staffTools: true)
+                } label: {
+                    overviewRow(
+                        "gearshape",
+                        Color(red: 0.30, green: 0.80, blue: 0.90),
+                        "Host & Admin tools",
+                        "Create events and manage registration"
+                    )
+                }
+                .buttonStyle(.plain)
             }
             .ptCard(radius: 20)
         }

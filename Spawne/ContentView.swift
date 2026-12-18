@@ -9,7 +9,7 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            HomeFeedView(selectedTab: $selectedTab)
+            HomeFeedView()
                 .tabItem {
                     Label("Home", systemImage: "house")
                 }
@@ -29,7 +29,7 @@ struct ContentView: View {
             }
             .tag(1)
 
-            PlayHubView(selectedTab: $selectedTab)
+            PlayHubView()
                 .tabItem {
                     Label("Play", systemImage: "gamecontroller")
                 }

@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct HomeFeedView: View {
-    @Binding var selectedTab: Int
 
     @State private var showCreatePost = false
     @State private var selectedFilter = "For You"
@@ -435,7 +434,7 @@ struct HomeFeedView: View {
 
     private var tournamentCard: some View {
         NavigationLink {
-            TournamentView(selectedTab: $selectedTab)
+            TournamentView()
         } label: {
             ZStack(alignment: .leading) {
                 LinearGradient(
@@ -1040,6 +1039,6 @@ struct CommentsSheet: View {
 }
 
 #Preview {
-    HomeFeedView(selectedTab: .constant(0))
+    HomeFeedView()
         .preferredColorScheme(.dark)
 }
