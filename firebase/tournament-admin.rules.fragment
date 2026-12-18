@@ -1,0 +1,7 @@
+// Insert inside match /databases/{database}/documents alongside the existing tournament rules.
+    match /tournaments/{tournamentId} {
+      allow update: if request.auth != null
+        && request.auth.token.get('admin', false) == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['Open', 'Closed'];
+    }

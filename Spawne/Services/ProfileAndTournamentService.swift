@@ -70,6 +70,13 @@ final class ProfileAndTournamentService {
         return tournament
     }
 
+    func setTournamentStatus(_ status: TournamentStatus, tournamentID: String) async throws {
+        guard try await AuthService.shared.tournamentAccess().isAdmin else {
+            throw TournamentError.adminRequired
+        }
+        try await db.collection("tournaments").document(tournamentID).updateData(["status": status.rawValue])
+    }
+
     func setRegistration(tournamentID: String, registered: Bool) async throws -> [String] {
         let uid = try await AuthService.shared.signInIfNeeded()
         let document = db.collection("tournaments").document(tournamentID)
@@ -105,10 +112,11 @@ final class ProfileAndTournamentService {
 }
 
 nonisolated private enum TournamentError: LocalizedError {
-    case invalidTitle, missing, closed, full, invalidRegistration
+    case invalidTitle, missing, closed, full, invalidRegistration, adminRequired
 
     var errorDescription: String? {
         switch self {
+        case .adminRequired: "An admin account is required to change registration."
         case .invalidTitle: "Enter a tournament title."
         case .missing: "This tournament has been removed."
         case .closed: "Registration has closed."

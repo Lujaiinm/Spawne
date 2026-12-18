@@ -9,7 +9,7 @@ struct TournamentModel: Identifiable {
     let prizeOrXP: String
     let maxTeams: Int
     var registeredUserIds: [String]
-    let status: String
+    var status: String
     let bracketNotes: String
 
     init?(id: String, data: [String: Any]) {
@@ -31,3 +31,7 @@ struct TournamentModel: Identifiable {
     }
 }
 
+enum TournamentStatus: String {
+    case open = "Open"
+    case closed = "Closed"
+}
