@@ -142,6 +142,7 @@ final class DropStore: ObservableObject {
     private let database = Firestore.firestore()
     private var listener: ListenerRegistration?
     private var hasStarted = false
+    private var session = UUID()
 
     @Published private(set) var streakCount = 0
     @Published private(set) var bestStreakCount = 0
@@ -179,15 +180,24 @@ final class DropStore: ObservableObject {
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
-        Task { await connectToFirestore() }
+        let token = session
+        Task { await connectToFirestore(session: token) }
+    }
+
+    func endAccountSession() {
+        session = UUID()
+        listener?.remove()
+        listener = nil
+        hasStarted = false
+        isLoading = false
+        isReady = false
+        isSubmitting = false
+        issue = nil
+        apply([:])
     }
 
     func retry() {
-        issue = nil
-        listener?.remove()
-        listener = nil
-        isReady = false
-        hasStarted = false
+        endAccountSession()
         start()
     }
 
@@ -198,19 +208,22 @@ final class DropStore: ObservableObject {
         dailyDropWasCorrect = nil
     }
 
-    private func connectToFirestore() async {
+    private func connectToFirestore(session token: UUID) async {
+        guard session == token else { return }
         isLoading = true
-        defer { isLoading = false }
+        defer { if session == token { isLoading = false } }
 
         do {
             let userReference = try await userDocument()
             let snapshot = try await userReference.getDocument()
+            guard session == token, AuthService.shared.currentUserId == userReference.documentID else { return }
             apply(snapshot.data() ?? [:])
 
             listener?.remove()
             listener = userReference.addSnapshotListener { [weak self] snapshot, error in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.session == token,
+                          AuthService.shared.currentUserId == userReference.documentID else { return }
 
                     if let error {
                         self.issue = "Could not sync your Spawne progress: \(error.localizedDescription)"
@@ -225,6 +238,7 @@ final class DropStore: ObservableObject {
 
             isReady = true
         } catch {
+            guard session == token else { return }
             issue = "Could not load your Spawne progress: \(error.localizedDescription)"
             hasStarted = false
         }
@@ -270,10 +284,12 @@ final class DropStore: ObservableObject {
         guard isReady else { throw DropStoreError.notReady }
         guard !hasPlayedToday, !isSubmitting else { throw DropStoreError.alreadyPlayed }
 
+        let token = session
         isSubmitting = true
-        defer { isSubmitting = false }
+        defer { if session == token { isSubmitting = false } }
 
         let reference = try await userDocument()
+        guard session == token else { throw CancellationError() }
         let now = Date()
         let today = Self.dayKey(for: now)
         let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
@@ -329,6 +345,7 @@ final class DropStore: ObservableObject {
             }
         }
 
+        guard session == token, AuthService.shared.currentUserId == reference.documentID else { return }
         guard let updatedValues = result as? [String: Any],
               let updatedStreak = updatedValues["streakCount"] as? Int,
               let updatedBestStreak = updatedValues["bestStreakCount"] as? Int,
@@ -353,7 +370,9 @@ final class DropStore: ObservableObject {
             throw DropStoreError.invalidReward
         }
 
+        let token = session
         let reference = try await userDocument()
+        guard session == token else { throw CancellationError() }
         let rewardID = catalogReward.id
         let rewardCost = catalogReward.cost
         let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
@@ -394,6 +413,7 @@ final class DropStore: ObservableObject {
             }
         }
 
+        guard session == token, AuthService.shared.currentUserId == reference.documentID else { return }
         guard let updatedValues = result as? [String: Any],
               let updatedPoints = updatedValues["points"] as? Int,
               let owned = updatedValues["claimedRewards"] as? [String] else {
@@ -412,13 +432,16 @@ final class DropStore: ObservableObject {
             throw DropStoreError.invalidReward
         }
 
+        let token = session
         let reference = try await userDocument()
+        guard session == token else { throw CancellationError() }
         try await reference.setData([
             "equippedCosmetics": ["theme": reward.id],
             "updatedAt": FieldValue.serverTimestamp()
         ], merge: true)
 
         // Update immediately; the Firestore listener also confirms this value.
+        guard session == token, AuthService.shared.currentUserId == reference.documentID else { return }
         equippedThemeID = reward.id
     }
 

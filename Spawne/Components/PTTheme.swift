@@ -50,6 +50,7 @@ struct PTHeader: View {
     @ObservedObject private var store = DropStore.shared
     let caption: String
     let title: String
+    var action: (label: String, icon: String, perform: () -> Void)? = nil
     var onBack: (() -> Void)? = nil
 
     var body: some View {
@@ -77,6 +78,20 @@ struct PTHeader: View {
                 }
 
                 Spacer()
+
+                if let action {
+                    Button(action: action.perform) {
+                        Image(systemName: action.icon)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Circle().fill(store.theme.cardColor))
+                            .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(action.label)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)

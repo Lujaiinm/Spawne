@@ -36,7 +36,6 @@ struct FriendsListView: View {
     private var discoveries: [Player] {
         social.players.filter { social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing }
     }
-    private var sentRequests: Set<String> { Set(social.connections.filter { $0.value == .outgoing }.keys) }
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
     private let accent = Color(red: 0.43, green: 0.66, blue: 1)
@@ -250,24 +249,38 @@ struct FriendsListView: View {
 
     private func playerRow(_ player: Player) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 10) {
-            Circle().fill(accent.opacity(0.15))
-                .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
-                .frame(width: 42, height: 42).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(player.name).font(.subheadline.bold())
-                Text(player.handle + (player.activity.isEmpty ? "" : " · \(player.activity)"))
-                    .font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Circle().fill(accent.opacity(0.15))
+                    .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
+                    .frame(width: 42, height: 42).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(player.name).font(.subheadline.bold())
+                    Text(player.handle + (player.activity.isEmpty ? "" : " · \(player.activity)"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                actions(for: player).disabled(social.pendingPlayerIDs.contains(player.id))
             }
-            Spacer(minLength: 4)
-            actions(for: player).disabled(social.pendingPlayerIDs.contains(player.id))
-        }
-        HStack {
-            Spacer()
-            followButton(player)
-        }
+            HStack {
+                if follow.isReady, let status = followStatus(for: player) {
+                    Text(status)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                followButton(player)
+            }
         }.padding(12).background(card, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
+    }
+
+    private func followStatus(for player: Player) -> String? {
+        switch (follow.following.contains(player.id), follow.followers.contains(player.id)) {
+        case (true, true): return "Mutual follow"
+        case (true, false): return "Following"
+        case (false, true): return "Follows you"
+        case (false, false): return nil
+        }
     }
 
     private func followButton(_ player: Player) -> some View {
@@ -282,8 +295,14 @@ struct FriendsListView: View {
     }
 
     @ViewBuilder private func actions(for player: Player) -> some View {
-        switch filter {
-        case .friends:
+        if social.isReady, social.players.contains(where: { $0.id == player.id }) {
+            friendActions(for: player)
+        }
+    }
+
+    @ViewBuilder private func friendActions(for player: Player) -> some View {
+        switch social.connections[player.id] {
+        case .friend:
             if player.isPlaying, let onJoin {
                 Button("Play hub") { onJoin(player.handle) }.buttonStyle(.bordered).tint(accent)
             } else if let onMessage {
@@ -295,16 +314,17 @@ struct FriendsListView: View {
             } label: {
                 Image(systemName: "person.fill.xmark").foregroundStyle(.pink).frame(minWidth: 34, minHeight: 44)
             }.accessibilityLabel("Manage \(player.name)")
-        case .requests:
-            Button("Accept") { Task { await social.change(.accept, for: player) } }
+        case .incoming:
+            Button("Accept request") { Task { await social.change(.accept, for: player) } }
                 .buttonStyle(.bordered).tint(accent)
-        case .discover:
-            Button(sentRequests.contains(player.id) ? "Sent" : "Add") {
-                Task { await social.change(.send, for: player) }
-            }.buttonStyle(.bordered).tint(accent)
-                .disabled(!social.hasSharedCard || sentRequests.contains(player.id))
-        case .followers, .following:
-            EmptyView()
+        case .outgoing:
+            Text("Request sent")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case nil:
+            Button("Add friend") { Task { await social.change(.send, for: player) } }
+                .buttonStyle(.bordered).tint(accent)
+                .disabled(!social.hasSharedCard)
         }
     }
 }
