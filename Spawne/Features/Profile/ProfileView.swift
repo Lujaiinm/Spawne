@@ -33,7 +33,11 @@ struct ProfileView: View {
                 PTBackground()
 
                 VStack(spacing: 0) {
-                    PTHeader(caption: "Player card", title: "Profile")
+                    PTHeader(
+                        caption: "Player card",
+                        title: "Profile",
+                        action: (label: "Account settings", icon: "gearshape", perform: { showAccount = true })
+                    )
 
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 28) {
@@ -59,7 +63,7 @@ struct ProfileView: View {
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
             }
-            .sheet(isPresented: $showAccount) {
+            .navigationDestination(isPresented: $showAccount) {
                 AccountSettingsView()
             }
             .sheet(isPresented: $showGuardian) {
@@ -325,20 +329,6 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             VStack(spacing: 0) {
-                Button {
-                    showAccount = true
-                } label: {
-                    overviewRow(
-                        "person.crop.circle",
-                        .purple,
-                        "Account",
-                        AuthService.shared.isGuest ? "Add email login" : "Sign-in and password"
-                    )
-                }
-                .buttonStyle(.plain)
-
-                divider
-
                 NavigationLink {
                     DiscoverView()
                 } label: {
