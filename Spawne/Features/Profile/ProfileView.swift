@@ -11,6 +11,7 @@ struct ProfileView: View {
     @State private var profileLoaded = false
     @State private var profileError: String?
     @State private var showEdit = false
+    @State private var showAccount = false
     @State private var showGuardian = false
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
@@ -57,6 +58,9 @@ struct ProfileView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
+            }
+            .sheet(isPresented: $showAccount) {
+                AccountSettingsView()
             }
             .sheet(isPresented: $showGuardian) {
                 NavigationStack {
@@ -321,6 +325,20 @@ struct ProfileView: View {
                 .foregroundColor(.white)
 
             VStack(spacing: 0) {
+                Button {
+                    showAccount = true
+                } label: {
+                    overviewRow(
+                        "person.crop.circle",
+                        .purple,
+                        "Account",
+                        AuthService.shared.isGuest ? "Add email login" : "Sign-in and password"
+                    )
+                }
+                .buttonStyle(.plain)
+
+                divider
+
                 NavigationLink {
                     DiscoverView()
                 } label: {

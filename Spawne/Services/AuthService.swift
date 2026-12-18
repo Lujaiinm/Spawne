@@ -1,10 +1,9 @@
 import FirebaseAuth
+import Foundation
 
 @MainActor
 final class AuthService {
     static let shared = AuthService()
-
-    private var signInTask: Task<String, Error>?
 
     private init() {}
 
@@ -12,21 +11,44 @@ final class AuthService {
         Auth.auth().currentUser?.uid
     }
 
-    func signInIfNeeded() async throws -> String {
-        if let currentUserId {
-            return currentUserId
-        }
-        if let signInTask {
-            return try await signInTask.value
-        }
+    var currentEmail: String? { Auth.auth().currentUser?.email }
+    var isGuest: Bool { Auth.auth().currentUser?.isAnonymous == true }
 
-        let task = Task {
-            let result = try await Auth.auth().signInAnonymously()
-            return result.user.uid
+    func signInIfNeeded() async throws -> String {
+        guard let currentUserId else { throw AccountError.signInRequired }
+        return currentUserId
+    }
+
+    func continueAsGuest() async throws {
+        _ = try await Auth.auth().signInAnonymously()
+    }
+
+    func signIn(email: String, password: String) async throws {
+        _ = try await Auth.auth().signIn(withEmail: email, password: password)
+    }
+
+    func createAccount(email: String, password: String) async throws {
+        _ = try await Auth.auth().createUser(withEmail: email, password: password)
+    }
+
+    func addGuestLogin(email: String, password: String) async throws {
+        guard let user = Auth.auth().currentUser, user.isAnonymous else {
+            throw AccountError.guestRequired
         }
-        signInTask = task
-        defer { signInTask = nil }
-        return try await task.value
+        let credential = EmailAuthProvider.credential(withEmail: email, password: password)
+        _ = try await user.link(with: credential)
+    }
+
+    func resetPassword(email: String) async throws {
+        do {
+            try await Auth.auth().sendPasswordReset(withEmail: email)
+        } catch where AuthErrorCode(rawValue: (error as NSError).code) == .userNotFound {
+            // Use the same result for existing and unknown addresses.
+        }
+    }
+
+    func signOut() throws {
+        try Auth.auth().signOut()
     }
 
     func tournamentAccess(refresh: Bool = false) async throws -> (canHost: Bool, isAdmin: Bool) {
@@ -34,5 +56,16 @@ final class AuthService {
         let token = try await user.getIDTokenResult(forcingRefresh: refresh)
         guard currentUserId == user.uid else { return (false, false) }
         return (token.claims["tournamentHost"] as? Bool == true, token.claims["admin"] as? Bool == true)
+    }
+}
+
+private enum AccountError: LocalizedError {
+    case signInRequired, guestRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .signInRequired: "Sign in to Spawne to continue."
+        case .guestRequired: "Open this option from your guest account."
+        }
     }
 }

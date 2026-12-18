@@ -32,12 +32,10 @@ final class FriendsService: ObservableObject {
     private var listeners: [ListenerRegistration] = []
     private var session = UUID()
     private var opening = UUID()
-    private var triedGuestSignIn = false
     private var activeUID: String?
 
     func start() {
         guard authListener == nil else { return }
-        triedGuestSignIn = false
         let token = UUID()
         opening = token
         authListener = Auth.auth().addStateDidChangeListener { [weak self] _, user in
@@ -45,25 +43,14 @@ final class FriendsService: ObservableObject {
             Task { @MainActor in
                 guard let self, self.opening == token,
                       Auth.auth().currentUser?.uid == uid else { return }
-                if let uid {
-                    guard self.activeUID != uid else { return }
-                    self.triedGuestSignIn = true
+                guard let uid else {
                     self.reset()
-                    self.activeUID = uid
-                    self.connect(uid, token: self.session)
-                } else {
-                    self.reset()
-                    guard !self.triedGuestSignIn else {
-                        self.loadError = "Sign in again to load your friends."
-                        return
-                    }
-                    self.triedGuestSignIn = true
-                    do {
-                        _ = try await AuthService.shared.signInIfNeeded()
-                    } catch {
-                        if self.opening == token { self.loadError = error.localizedDescription }
-                    }
+                    return
                 }
+                guard self.activeUID != uid else { return }
+                self.reset()
+                self.activeUID = uid
+                self.connect(uid, token: self.session)
             }
         }
     }

@@ -17,17 +17,7 @@ struct SpawneApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .task {
-                    do {
-                        let userId = try await AuthService.shared
-                            .signInIfNeeded()
-
-                        print("Firebase user ID: \(userId)")
-                    } catch {
-                        print("Authentication error: \(error.localizedDescription)")
-                    }
-                }
+            AccountGateView()
         }
     }
 }
