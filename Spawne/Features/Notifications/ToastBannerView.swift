@@ -41,6 +41,7 @@ struct ToastData: Identifiable, Equatable {
     var style: ToastStyle
     var title: String
     var message: String
+    var chatId: String? = nil
 
     static func == (lhs: ToastData, rhs: ToastData) -> Bool {
         return lhs.id == rhs.id
@@ -86,6 +87,7 @@ struct ToastBannerView: View {
 struct ToastModifier: ViewModifier {
     @Binding var toast: ToastData?
     var duration: Double
+    var onTap: ((ToastData) -> Void)? = nil
 
     func body(content: Content) -> some View {
         content
@@ -96,7 +98,9 @@ struct ToastModifier: ViewModifier {
                         .padding(.top, 8)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .onTapGesture {
+                            let tapped = current
                             toast = nil
+                            onTap?(tapped)
                         }
                         .gesture(
                             DragGesture(minimumDistance: 10)
@@ -126,8 +130,8 @@ struct ToastModifier: ViewModifier {
 }
 
 extension View {
-    func toast(_ toast: Binding<ToastData?>, duration: Double = 3.0) -> some View {
-        modifier(ToastModifier(toast: toast, duration: duration))
+    func toast(_ toast: Binding<ToastData?>, duration: Double = 3.0, onTap: ((ToastData) -> Void)? = nil) -> some View {
+        modifier(ToastModifier(toast: toast, duration: duration, onTap: onTap))
     }
 }
 
