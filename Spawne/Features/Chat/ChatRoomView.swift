@@ -6,10 +6,13 @@ struct ChatRoomView: View {
     let userId: String
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var inbox = InboxStore.shared
 
     // MARK: Firebase states
 
     @State private var messages: [ChatMessage] = []
+    @State private var isLoadingMessages = true
+    @State private var lastMarkedMessageId: String?
     @State private var presence: PresenceState = .offline
     @State private var listener: ListenerRegistration?
     @State private var errorMessage = ""
@@ -35,10 +38,19 @@ struct ChatRoomView: View {
                 messageList
 
                 if !errorMessage.isEmpty {
-                    Text(errorMessage)
-                        .font(.system(size: 13))
-                        .foregroundColor(.red)
-                        .padding(.horizontal, 18)
+                    HStack(spacing: 12) {
+                        Text(errorMessage)
+                            .font(.system(size: 13))
+                            .foregroundColor(.red)
+                        Spacer()
+                        Button("Retry") {
+                            Task { await openChat() }
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(ChatPalette.accentText)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 6)
                 }
 
                 inputBar
@@ -50,7 +62,13 @@ struct ChatRoomView: View {
         .task {
             await openChat()
         }
+        .onAppear {
+            inbox.activeChatId = chat.id
+        }
         .onDisappear {
+            if inbox.activeChatId == chat.id {
+                inbox.activeChatId = nil
+            }
             listener?.remove()
             listener = nil
             Task {
@@ -66,11 +84,21 @@ struct ChatRoomView: View {
             return
         }
 
+        errorMessage = ""
+        isLoadingMessages = true
         listener?.remove()
         listener = ChatService.shared.listenToMessages(chatId: chatId) { messages in
             self.messages = messages
+            isLoadingMessages = false
+
+            // Clears the unread badge while the chat is open, once per new incoming message
+            if let last = messages.last, last.senderId != userId, last.id != lastMarkedMessageId {
+                lastMarkedMessageId = last.id
+                Task { await markAsRead() }
+            }
         } onError: { error in
-            errorMessage = "Unable to load messages: \(error.localizedDescription)"
+            errorMessage = error.friendlyDescription(action: "load messages")
+            isLoadingMessages = false
         }
 
         await markAsRead()
@@ -87,8 +115,9 @@ struct ChatRoomView: View {
 
         do {
             try await ChatService.shared.markAsRead(chatId: chatId, userId: userId)
+            try await NotificationService.shared.markChatNotificationsAsRead(chatId: chatId, userId: userId)
         } catch {
-            errorMessage = "Unable to update chat: \(error.localizedDescription)"
+            errorMessage = error.friendlyDescription(action: "update this chat")
         }
     }
 
@@ -110,7 +139,7 @@ struct ChatRoomView: View {
                 try await ChatService.shared.sendMessage(text, in: chat, from: userId)
             } catch {
                 draft = text
-                errorMessage = "Message not sent: \(error.localizedDescription)"
+                errorMessage = error.friendlyDescription(action: "send this message")
             }
         }
     }
@@ -176,6 +205,24 @@ struct ChatRoomView: View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 10) {
+                    if isLoadingMessages {
+                        ProgressView()
+                            .tint(ChatPalette.muted)
+                            .padding(.top, 40)
+                    } else if messages.isEmpty && errorMessage.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 36))
+                                .foregroundColor(ChatPalette.muted)
+                            Text("No messages yet")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Say hi to \(title)")
+                                .font(.system(size: 15))
+                                .foregroundColor(ChatPalette.muted)
+                        }
+                        .padding(.top, 60)
+                    }
                     ForEach(messages) { message in
                         bubble(message)
                     }
