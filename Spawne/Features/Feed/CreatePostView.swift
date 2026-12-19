@@ -3,7 +3,7 @@ import PhotosUI
 import AVKit
 
 struct CreatePostView: View {
-    let onPost: (String, String) async -> Bool
+    let onPost: (String, String, String?, String?) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
 
@@ -11,11 +11,13 @@ struct CreatePostView: View {
     @State private var isPosting = false
     @State private var errorMessage: String?
 
-    @State private var selectedItem: PhotosPickerItem?
+    @State private var selectedImageItem: PhotosPickerItem?
+    @State private var selectedVideoItem: PhotosPickerItem?
+
     @State private var selectedImage: UIImage?
     @State private var selectedVideoURL: URL?
+
     @State private var isLoadingMedia = false
-    @State private var showMediaOptions = false
 
     private let backgroundColor = Color(
         red: 14 / 255,
@@ -41,7 +43,8 @@ struct CreatePostView: View {
 
             VStack(alignment: .leading, spacing: 20) {
 
-                // Header
+                // MARK: Header
+
                 HStack {
                     Text("Create Post")
                         .font(.largeTitle.bold())
@@ -54,7 +57,8 @@ struct CreatePostView: View {
                         .font(.title2)
                 }
 
-                // Profile
+                // MARK: Profile
+
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle.fill")
                         .font(.system(size: 45))
@@ -71,7 +75,8 @@ struct CreatePostView: View {
                     }
                 }
 
-                // Text Editor
+                // MARK: Text Editor
+
                 VStack(alignment: .leading, spacing: 12) {
                     Text("What's on your mind?")
                         .font(.headline)
@@ -104,11 +109,12 @@ struct CreatePostView: View {
                     }
                 }
 
-                // Media Options
+                // MARK: Media Options
+
                 HStack(spacing: 12) {
 
                     PhotosPicker(
-                        selection: $selectedItem,
+                        selection: $selectedImageItem,
                         matching: .images,
                         photoLibrary: .shared()
                     ) {
@@ -117,14 +123,14 @@ struct CreatePostView: View {
                             icon: "photo"
                         )
                     }
-                    .onChange(of: selectedItem) { _, newItem in
+                    .onChange(of: selectedImageItem) { _, newItem in
                         Task {
                             await loadImage(from: newItem)
                         }
                     }
 
                     PhotosPicker(
-                        selection: $selectedItem,
+                        selection: $selectedVideoItem,
                         matching: .videos,
                         photoLibrary: .shared()
                     ) {
@@ -133,14 +139,15 @@ struct CreatePostView: View {
                             icon: "video"
                         )
                     }
-                    .onChange(of: selectedItem) { _, newItem in
+                    .onChange(of: selectedVideoItem) { _, newItem in
                         Task {
                             await loadVideo(from: newItem)
                         }
                     }
                 }
 
-                // Media Preview
+                // MARK: Loading Media
+
                 if isLoadingMedia {
                     HStack {
                         ProgressView()
@@ -151,6 +158,8 @@ struct CreatePostView: View {
                             .foregroundColor(.gray)
                     }
                 }
+
+                // MARK: Image Preview
 
                 if let selectedImage {
                     VStack(alignment: .leading, spacing: 8) {
@@ -172,6 +181,8 @@ struct CreatePostView: View {
                     }
                 }
 
+                // MARK: Video Preview
+
                 if let selectedVideoURL {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -192,6 +203,8 @@ struct CreatePostView: View {
                     }
                 }
 
+                // MARK: Error Message
+
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
@@ -200,7 +213,8 @@ struct CreatePostView: View {
 
                 Spacer(minLength: 5)
 
-                // Publish Button
+                // MARK: Publish Button
+
                 Button {
                     Task {
                         await publishPost()
@@ -263,7 +277,8 @@ struct CreatePostView: View {
         Button {
             selectedImage = nil
             selectedVideoURL = nil
-            selectedItem = nil
+            selectedImageItem = nil
+            selectedVideoItem = nil
         } label: {
             Image(systemName: "xmark.circle.fill")
                 .foregroundColor(.red)
@@ -279,7 +294,9 @@ struct CreatePostView: View {
 
         isLoadingMedia = true
         errorMessage = nil
+
         selectedVideoURL = nil
+        selectedVideoItem = nil
         selectedImage = nil
 
         do {
@@ -291,6 +308,7 @@ struct CreatePostView: View {
             }
         } catch {
             errorMessage = "Couldn't load this photo."
+            print("Image loading error: \(error.localizedDescription)")
         }
 
         isLoadingMedia = false
@@ -304,7 +322,9 @@ struct CreatePostView: View {
 
         isLoadingMedia = true
         errorMessage = nil
+
         selectedImage = nil
+        selectedImageItem = nil
         selectedVideoURL = nil
 
         do {
@@ -317,6 +337,7 @@ struct CreatePostView: View {
             }
         } catch {
             errorMessage = "Couldn't load this video."
+            print("Video loading error: \(error.localizedDescription)")
         }
 
         isLoadingMedia = false
@@ -340,14 +361,41 @@ struct CreatePostView: View {
         isPosting = true
         errorMessage = nil
 
-        let success = await onPost(trimmedText, "Gaming")
+        do {
+            var uploadedURL: String?
+            var uploadedType: String?
 
-        isPosting = false
+            if let selectedImage {
+                uploadedURL = try await CloudinaryService.shared
+                    .uploadPostImage(selectedImage)
 
-        if success {
-            dismiss()
-        } else {
-            errorMessage = "Couldn't publish your post. Please try again."
+                uploadedType = "image"
+
+            } else if let selectedVideoURL {
+                uploadedURL = try await CloudinaryService.shared
+                    .uploadPostVideo(from: selectedVideoURL)
+
+                uploadedType = "video"
+            }
+
+            let success = await onPost(
+                trimmedText,
+                "Gaming",
+                uploadedURL,
+                uploadedType
+            )
+
+            isPosting = false
+
+            if success {
+                dismiss()
+            } else {
+                errorMessage = "Couldn't publish your post. Please try again."
+            }
+
+        } catch {
+            isPosting = false
+            errorMessage = error.localizedDescription
         }
     }
 }
@@ -360,6 +408,7 @@ struct VideoTransferable: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { received in
             let fileName = UUID().uuidString + ".mov"
+
             let destination = FileManager.default.temporaryDirectory
                 .appendingPathComponent(fileName)
 
@@ -376,7 +425,7 @@ struct VideoTransferable: Transferable {
 // MARK: - Preview
 
 #Preview {
-    CreatePostView { _, _ in
+    CreatePostView { _, _, _, _ in
         return true
     }
 }
