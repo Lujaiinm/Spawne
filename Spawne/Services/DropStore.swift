@@ -109,6 +109,10 @@ nonisolated enum DropStoreError: LocalizedError {
     case notOwned
     case invalidReward
     case transactionFailed
+    case invalidAnswer
+    case dayChanged
+    case dateUnavailable
+    case rewardInProgress
 
     var errorDescription: String? {
         switch self {
@@ -126,6 +130,14 @@ nonisolated enum DropStoreError: LocalizedError {
             return "This reward is not available. Please refresh and try again."
         case .transactionFailed:
             return "The update could not be confirmed. Please try again."
+        case .invalidAnswer:
+            return "Please select a valid answer."
+        case .dayChanged:
+            return "A new Daily Drop is available. Please select your answer again."
+        case .dateUnavailable:
+            return "Your last Daily Drop was recorded on a later date. Check your device date and time."
+        case .rewardInProgress:
+            return "A reward update is already in progress."
         }
     }
 }
@@ -143,6 +155,13 @@ final class DropStore: ObservableObject {
     private var listener: ListenerRegistration?
     private var hasStarted = false
     private var session = UUID()
+    private var recordedStreakCount = 0
+    private var recordedAnswer: Int?
+    private var recordedWasCorrect: Bool?
+    private var yesterdayKey = GamificationRules.yesterdayKey(for: Date())
+    var accountSessionID: UUID { session }
+
+    @Published private(set) var currentDayKey = GamificationRules.dayKey(for: Date())
 
     @Published private(set) var streakCount = 0
     @Published private(set) var bestStreakCount = 0
@@ -158,6 +177,7 @@ final class DropStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isReady = false
     @Published private(set) var isSubmitting = false
+    @Published private(set) var isUpdatingReward = false
     @Published var issue: String?
 
     private init() {}
@@ -172,12 +192,17 @@ final class DropStore: ObservableObject {
     }
 
     var hasPlayedToday: Bool {
-        dailyDropLastPlayedDate == Self.dayKey(for: Date())
+        dailyDropLastPlayedDate == currentDayKey
+    }
+
+    var canPlayToday: Bool {
+        GamificationRules.canPlay(lastPlayed: dailyDropLastPlayedDate, today: currentDayKey)
     }
 
     // MARK: Startup and listening
 
     func start() {
+        refreshDay()
         guard !hasStarted else { return }
         hasStarted = true
         let token = session
@@ -192,6 +217,7 @@ final class DropStore: ObservableObject {
         isLoading = false
         isReady = false
         isSubmitting = false
+        isUpdatingReward = false
         issue = nil
         apply([:])
     }
@@ -201,11 +227,30 @@ final class DropStore: ObservableObject {
         start()
     }
 
-    /// Re-evaluates the local-day state when the app becomes active.
-    func refreshDay() {
-        guard !hasPlayedToday else { return }
-        dailyDropSelectedAnswer = nil
-        dailyDropWasCorrect = nil
+    /// Re-evaluates the local day while active and on returning to the app.
+    /// Publishing the day key also resets the Daily Drop view at midnight.
+    func refreshDay(now: Date = Date()) {
+        let today = GamificationRules.dayKey(for: now)
+        let yesterday = GamificationRules.yesterdayKey(for: now)
+        guard today != currentDayKey || yesterday != yesterdayKey else { return }
+        yesterdayKey = yesterday
+        currentDayKey = today
+        refreshActiveStreak()
+        refreshVisibleAnswer()
+    }
+
+    private func refreshVisibleAnswer() {
+        dailyDropSelectedAnswer = hasPlayedToday ? recordedAnswer : nil
+        dailyDropWasCorrect = hasPlayedToday ? recordedWasCorrect : nil
+    }
+
+    private func refreshActiveStreak() {
+        streakCount = GamificationRules.activeStreakCount(
+            recordedStreak: recordedStreakCount,
+            lastStreakDate: lastStreakDate,
+            today: currentDayKey,
+            yesterday: yesterdayKey
+        )
     }
 
     private func connectToFirestore(session token: UUID) async {
@@ -250,9 +295,11 @@ final class DropStore: ObservableObject {
     }
 
     private func apply(_ data: [String: Any]) {
-        streakCount = data["streakCount"] as? Int ?? 0
-        bestStreakCount = data["bestStreakCount"] as? Int ?? streakCount
+        refreshDay()
+        recordedStreakCount = data["streakCount"] as? Int ?? 0
+        bestStreakCount = max(data["bestStreakCount"] as? Int ?? 0, recordedStreakCount)
         lastStreakDate = data["lastStreakDate"] as? String
+        refreshActiveStreak()
         points = data["points"] as? Int ?? 0
 
         let owned = data["claimedRewards"] as? [String] ?? [RewardCatalog.defaultThemeID]
@@ -261,28 +308,30 @@ final class DropStore: ObservableObject {
 
         let cosmetics = data["equippedCosmetics"] as? [String: Any]
         let savedThemeID = cosmetics?["theme"] as? String ?? RewardCatalog.defaultThemeID
-        equippedThemeID = RewardCatalog.all.contains(where: { $0.id == savedThemeID })
+        equippedThemeID = claimedRewards.contains(savedThemeID) && RewardCatalog.all.contains(where: { $0.id == savedThemeID })
             ? savedThemeID
             : RewardCatalog.defaultThemeID
 
         dailyDropLastPlayedDate = data["dailyDropLastPlayedDate"] as? String
         let savedAnswer = data["dailyDropSelectedAnswer"] as? Int
-        dailyDropSelectedAnswer = savedAnswer == -1 ? nil : savedAnswer
-        dailyDropWasCorrect = data["dailyDropWasCorrect"] as? Bool
-
-        if !hasPlayedToday {
-            dailyDropSelectedAnswer = nil
-            dailyDropWasCorrect = nil
-        }
+        recordedAnswer = savedAnswer == -1 ? nil : savedAnswer
+        recordedWasCorrect = data["dailyDropWasCorrect"] as? Bool
+        refreshVisibleAnswer()
     }
 
     // MARK: F7 - Daily Drop and streaks
 
     /// Submits one answer per local calendar day. Any submitted answer maintains the streak;
     /// a correct answer also awards 50 SP. A missed calendar day resets the current streak to 1.
-    func submitDailyAnswer(selectedAnswer: Int, correctAnswer: Int) async throws {
+    func submitDailyAnswer(selectedAnswer: Int, forDay day: String) async throws {
+        refreshDay()
         guard isReady else { throw DropStoreError.notReady }
+        guard day == currentDayKey else { throw DropStoreError.dayChanged }
         guard !hasPlayedToday, !isSubmitting else { throw DropStoreError.alreadyPlayed }
+        guard canPlayToday else { throw DropStoreError.dateUnavailable }
+        guard let isCorrect = GamificationRules.isCorrectAnswer(selectedAnswer) else {
+            throw DropStoreError.invalidAnswer
+        }
 
         let token = session
         isSubmitting = true
@@ -291,18 +340,22 @@ final class DropStore: ObservableObject {
         let reference = try await userDocument()
         guard session == token else { throw CancellationError() }
         let now = Date()
-        let today = Self.dayKey(for: now)
-        let yesterdayDate = Calendar.current.date(byAdding: .day, value: -1, to: now) ?? now
-        let yesterday = Self.dayKey(for: yesterdayDate)
-        let isCorrect = selectedAnswer == correctAnswer
+        let today = GamificationRules.dayKey(for: now)
+        let yesterday = GamificationRules.yesterdayKey(for: now)
+        guard day == today else {
+            refreshDay(now: now)
+            throw DropStoreError.dayChanged
+        }
 
         let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
             do {
                 let snapshot = try transaction.getDocument(reference)
                 let data = snapshot.data() ?? [:]
 
-                if (data["dailyDropLastPlayedDate"] as? String) == today {
-                    errorPointer?.pointee = DropStoreError.alreadyPlayed as NSError
+                let lastPlayed = data["dailyDropLastPlayedDate"] as? String
+                guard GamificationRules.canPlay(lastPlayed: lastPlayed, today: today) else {
+                    let error: DropStoreError = lastPlayed == today ? .alreadyPlayed : .dateUnavailable
+                    errorPointer?.pointee = error as NSError
                     return nil
                 }
 
@@ -316,7 +369,7 @@ final class DropStore: ObservableObject {
                     yesterday: yesterday
                 )
 
-                let bestStreak = max(data["bestStreakCount"] as? Int ?? 0, nextStreak)
+                let bestStreak = max(max(data["bestStreakCount"] as? Int ?? 0, currentStreak), nextStreak)
                 let currentPoints = data["points"] as? Int ?? 0
                 let nextPoints = GamificationRules.pointsAfterDailyDrop(
                     currentPoints: currentPoints,
@@ -353,35 +406,43 @@ final class DropStore: ObservableObject {
             throw DropStoreError.transactionFailed
         }
 
-        streakCount = updatedStreak
+        refreshDay()
+        // The transaction may finish just after midnight; keep the new day unlocked.
+        recordedStreakCount = updatedStreak
         bestStreakCount = updatedBestStreak
         points = updatedPoints
         lastStreakDate = today
         dailyDropLastPlayedDate = today
-        dailyDropSelectedAnswer = selectedAnswer
-        dailyDropWasCorrect = isCorrect
+        refreshActiveStreak()
+        recordedAnswer = selectedAnswer
+        recordedWasCorrect = isCorrect
+        refreshVisibleAnswer()
     }
 
     // MARK: F8 - Purchase and equip rewards
 
     func purchaseReward(_ reward: RewardTheme) async throws {
         guard isReady else { throw DropStoreError.notReady }
+        guard !isUpdatingReward else { throw DropStoreError.rewardInProgress }
         guard let catalogReward = RewardCatalog.all.first(where: { $0.id == reward.id }) else {
             throw DropStoreError.invalidReward
         }
 
         let token = session
+        isUpdatingReward = true
+        defer { if session == token { isUpdatingReward = false } }
         let reference = try await userDocument()
         guard session == token else { throw CancellationError() }
         let rewardID = catalogReward.id
         let rewardCost = catalogReward.cost
+        let defaultID = RewardCatalog.defaultThemeID
         let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
             do {
                 let snapshot = try transaction.getDocument(reference)
                 let data = snapshot.data() ?? [:]
-                var owned = data["claimedRewards"] as? [String] ?? [RewardCatalog.defaultThemeID]
+                var owned = data["claimedRewards"] as? [String] ?? [defaultID]
 
-                if owned.contains(rewardID) {
+                if GamificationRules.ownsReward(rewardID, ownedIDs: owned, defaultID: defaultID) {
                     errorPointer?.pointee = DropStoreError.alreadyOwned as NSError
                     return nil
                 }
@@ -427,33 +488,49 @@ final class DropStore: ObservableObject {
 
     func equipReward(_ reward: RewardTheme) async throws {
         guard isReady else { throw DropStoreError.notReady }
-        guard claimedRewards.contains(reward.id) else { throw DropStoreError.notOwned }
+        guard !isUpdatingReward else { throw DropStoreError.rewardInProgress }
         guard RewardCatalog.all.contains(where: { $0.id == reward.id }) else {
             throw DropStoreError.invalidReward
         }
 
         let token = session
+        isUpdatingReward = true
+        defer { if session == token { isUpdatingReward = false } }
         let reference = try await userDocument()
         guard session == token else { throw CancellationError() }
-        try await reference.setData([
-            "equippedCosmetics": ["theme": reward.id],
-            "updatedAt": FieldValue.serverTimestamp()
-        ], merge: true)
+        let rewardID = reward.id
+        let defaultID = RewardCatalog.defaultThemeID
 
-        // Update immediately; the Firestore listener also confirms this value.
+        // Re-read Firestore ownership inside the transaction, rather than trusting
+        // a cached client collection. This also handles legitimate concurrent clients.
+        let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
+            do {
+                let snapshot = try transaction.getDocument(reference)
+                let owned = snapshot.data()?["claimedRewards"] as? [String] ?? []
+                guard GamificationRules.ownsReward(
+                    rewardID,
+                    ownedIDs: owned,
+                    defaultID: defaultID
+                ) else {
+                    errorPointer?.pointee = DropStoreError.notOwned as NSError
+                    return nil
+                }
+
+                transaction.setData([
+                    "equippedCosmetics": ["theme": rewardID],
+                    "updatedAt": FieldValue.serverTimestamp()
+                ], forDocument: reference, merge: true)
+                return rewardID
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+
         guard session == token, AuthService.shared.currentUserId == reference.documentID else { return }
-        equippedThemeID = reward.id
-    }
-
-    // MARK: Date helpers
-
-    private static func dayKey(for date: Date) -> String {
-        let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return String(
-            format: "%04d-%02d-%02d",
-            components.year ?? 0,
-            components.month ?? 0,
-            components.day ?? 0
-        )
+        guard let equippedID = result as? String, equippedID == rewardID else {
+            throw DropStoreError.transactionFailed
+        }
+        equippedThemeID = equippedID
     }
 }

@@ -7,8 +7,8 @@ struct DailyDropView: View {
 
     // The Sprint 1 prototype's Daily Drop question is retained.
     private let question = "Which Valorant map has three bomb sites?"
-    private let options = ["Bind", "Haven", "Split", "Ascent"]
-    private let correctIndex = 1
+    private let options = GamificationRules.answerOptions
+    private let correctIndex = GamificationRules.correctAnswerIndex
 
     private let flame = Color(red: 0.98, green: 0.62, blue: 0.25)
     private let doneFill = Color(red: 0.17, green: 0.27, blue: 0.17)
@@ -18,6 +18,8 @@ struct DailyDropView: View {
 
     private var isLocked: Bool { store.hasPlayedToday }
     private var gotItRight: Bool { store.dailyDropWasCorrect == true }
+    private var canChoose: Bool { store.isReady && !store.isSubmitting && store.canPlayToday }
+    private var submitDisabled: Bool { selected == nil || !canChoose }
 
     var body: some View {
         ZStack {
@@ -71,6 +73,9 @@ struct DailyDropView: View {
             if ready { restoreSavedAnswer() }
         }
         .onChange(of: store.dailyDropLastPlayedDate) { _, _ in
+            restoreSavedAnswer()
+        }
+        .onChange(of: store.currentDayKey) { _, _ in
             restoreSavedAnswer()
         }
         .preferredColorScheme(.dark)
@@ -191,14 +196,14 @@ struct DailyDropView: View {
             VStack(spacing: 10) {
                 ForEach(options.indices, id: \.self) { index in
                     Button {
-                        if !isLocked && !store.isSubmitting {
+                        if canChoose {
                             selected = index
                         }
                     } label: {
                         optionRow(index)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isLocked || store.isSubmitting || !store.isReady)
+                    .disabled(!canChoose)
                 }
             }
 
@@ -211,6 +216,10 @@ struct DailyDropView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(gotItRight ? mint : PT.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            } else if !store.canPlayToday {
+                Text("Check your device date and time. Your last Daily Drop was recorded on a later date.")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(PT.textSecondary)
             } else if store.isSubmitting {
                 HStack(spacing: 8) {
                     ProgressView().tint(store.theme.accentColor)
@@ -221,12 +230,12 @@ struct DailyDropView: View {
             }
 
             PTPrimaryButton(
-                title: isLocked ? "Come back tomorrow" : (store.isSubmitting ? "Saving…" : "Lock in answer")
+                title: isLocked ? "Come back tomorrow" : (!store.canPlayToday ? "Check device date" : (store.isSubmitting ? "Saving…" : "Lock in answer"))
             ) {
                 lockIn()
             }
-            .disabled(selected == nil || isLocked || store.isSubmitting || !store.isReady)
-            .opacity(selected == nil || isLocked || store.isSubmitting || !store.isReady ? 0.55 : 1)
+            .disabled(submitDisabled)
+            .opacity(submitDisabled ? 0.55 : 1)
         }
         .padding(16)
         .ptCard(radius: 24)
@@ -294,15 +303,18 @@ struct DailyDropView: View {
     }
 
     private func lockIn() {
-        guard let selected, !store.hasPlayedToday else { return }
+        guard let selected, canChoose else { return }
+        let day = store.currentDayKey
+        let session = store.accountSessionID
 
         Task {
             do {
                 try await store.submitDailyAnswer(
                     selectedAnswer: selected,
-                    correctAnswer: correctIndex
+                    forDay: day
                 )
             } catch {
+                guard store.accountSessionID == session, !(error is CancellationError) else { return }
                 store.issue = error.localizedDescription
             }
         }

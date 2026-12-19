@@ -121,6 +121,14 @@ struct RewardsView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 26) {
                         pointsCard
+                        if store.isUpdatingReward {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(store.theme.accentColor)
+                                Text("Saving reward…")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(PT.textSecondary)
+                            }
+                        }
                         collectionSection
                         if !shopThemes.isEmpty { shopSection }
                     }
@@ -314,7 +322,7 @@ struct RewardsView: View {
             .ptCard(radius: 18)
         }
         .buttonStyle(.plain)
-        .disabled(isEquipped || (!isOwned && !canAfford) || !store.isReady)
+        .disabled(isEquipped || (!isOwned && !canAfford) || !store.isReady || store.isUpdatingReward)
         .accessibilityHint(
             isEquipped ? "This theme is already equipped."
                 : isOwned ? "Equip this theme."
@@ -326,20 +334,24 @@ struct RewardsView: View {
     // MARK: Actions
 
     private func buy(_ theme: RewardTheme) {
+        let session = store.accountSessionID
         Task {
             do {
                 try await store.purchaseReward(theme)
             } catch {
+                guard store.accountSessionID == session, !(error is CancellationError) else { return }
                 store.issue = error.localizedDescription
             }
         }
     }
 
     private func equip(_ theme: RewardTheme) {
+        let session = store.accountSessionID
         Task {
             do {
                 try await store.equipReward(theme)
             } catch {
+                guard store.accountSessionID == session, !(error is CancellationError) else { return }
                 store.issue = error.localizedDescription
             }
         }
