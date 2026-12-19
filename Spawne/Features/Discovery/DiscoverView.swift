@@ -4,12 +4,14 @@ import FirebaseAuth
 
 struct DiscoverView: View {
 
-    // MARK: App theme colors
+    @ObservedObject private var dropStore = DropStore.shared
 
-    let background = Color(red: 14/255, green: 14/255, blue: 20/255)
-    let cardColor = Color(red: 26/255, green: 28/255, blue: 40/255)
-    let violet = Color(red: 108/255, green: 43/255, blue: 217/255)
-    let mint = Color(red: 0, green: 245/255, blue: 212/255)
+    // MARK: App theme colors (follow the equipped reward)
+
+    private var background: Color { dropStore.theme.backgroundColor }
+    private var cardColor: Color { dropStore.theme.cardColor }
+    private var violet: Color { dropStore.theme.glowColor }
+    private var mint: Color { dropStore.theme.accentColor }
 
     // MARK: UI states
 

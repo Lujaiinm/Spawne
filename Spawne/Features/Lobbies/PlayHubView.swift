@@ -38,9 +38,9 @@ struct PlayHubView: View {
         return lobbies.first { $0.members[uid] != nil }?.id
     }
 
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    private var background: Color { dropStore.theme.backgroundColor }
+    private var card: Color { dropStore.theme.cardColor }
+    private var accent: Color { dropStore.theme.accentColor }
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 

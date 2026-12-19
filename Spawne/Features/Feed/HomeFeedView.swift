@@ -1,25 +1,8 @@
 import SwiftUI
-import AVKit
-
-// MARK: - Feed Comment Model
-
-struct FeedComment: Identifiable {
-    let id: String
-    let authorName: String
-    let text: String
-
-    init(
-        id: String = UUID().uuidString,
-        authorName: String,
-        text: String
-    ) {
-        self.id = id
-        self.authorName = authorName
-        self.text = text
-    }
-}
 
 struct HomeFeedView: View {
+
+    @ObservedObject private var dropStore = DropStore.shared
 
     @State private var showCreatePost = false
     @State private var selectedFilter = "For You"
@@ -31,67 +14,24 @@ struct HomeFeedView: View {
     @State private var isLoading = false
     @State private var feedError: String?
 
-    @State private var currentUserID: String?
-    @State private var editingPost: FeedPost?
-    @State private var postToDelete: FeedPost?
-    @State private var showDeleteConfirmation = false
-
-    // Following filter
-    @State private var followingUserIDs: Set<String> = []
-    @State private var isLoadingFollowing = false
-    @State private var followingError: String?
-
-    // Game filter
-    @State private var showGameFilters = false
-    @State private var selectedGames: Set<String> = []
-
-    private let purple = Color(red: 0.42, green: 0.17, blue: 0.85)
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let cardColor = Color(red: 0.09, green: 0.09, blue: 0.13)
-
-    // MARK: - Filtering
+    private var purple: Color { dropStore.theme.glowColor }
+    private var mint: Color { dropStore.theme.accentColor }
+    private var background: Color { dropStore.theme.backgroundColor }
+    private var cardColor: Color { dropStore.theme.cardColor }
 
     private var filteredPosts: [FeedPost] {
-        posts.filter { post in
-
-            let trimmedSearch = searchText.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-
-            let matchesSearch =
-                trimmedSearch.isEmpty ||
-                post.author.localizedCaseInsensitiveContains(trimmedSearch) ||
-                post.game.localizedCaseInsensitiveContains(trimmedSearch) ||
-                post.content.localizedCaseInsensitiveContains(trimmedSearch)
-
-            let matchesFollowing =
-                selectedFilter != "Following" ||
-                (post.authorId.map {
-                    followingUserIDs.contains($0)
-                } ?? false)
-
-            let matchesGame =
-                selectedGames.isEmpty ||
-                selectedGames.contains {
-                    $0.caseInsensitiveCompare(post.game) == .orderedSame
-                }
-
-            return matchesSearch && matchesFollowing && matchesGame
+        let searched = posts.filter {
+            searchText.isEmpty ||
+            $0.author.localizedCaseInsensitiveContains(searchText) ||
+            $0.game.localizedCaseInsensitiveContains(searchText) ||
+            $0.content.localizedCaseInsensitiveContains(searchText)
         }
-    }
 
-    private var availableGames: [String] {
-        Array(
-            Set(
-                posts.map {
-                    $0.game.trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
-                }
-                .filter { !$0.isEmpty }
-            )
-        ).sorted()
+        if selectedFilter == "Following" {
+            return searched.filter { $0.isFollowing }
+        }
+
+        return searched
     }
 
     var body: some View {
@@ -114,37 +54,19 @@ struct HomeFeedView: View {
                                 .foregroundColor(.red)
                         }
 
-                        if selectedFilter == "Following" && isLoadingFollowing {
-                            ProgressView("Loading following feed...")
+                        if isLoading {
+                            ProgressView()
                                 .tint(mint)
                                 .frame(maxWidth: .infinity)
                                 .padding()
+                        }
 
-                        } else if selectedFilter == "Following",
-                                  followingError != nil {
+                        ForEach(filteredPosts) { post in
+                            postCard(post)
+                        }
 
-                            Text("Couldn't load your following list. Please try again.")
-                                .font(.system(size: 12))
-                                .foregroundColor(.red)
-                                .frame(maxWidth: .infinity)
-                                .padding()
-
-                        } else {
-
-                            if isLoading {
-                                ProgressView()
-                                    .tint(mint)
-                                    .frame(maxWidth: .infinity)
-                                    .padding()
-                            }
-
-                            ForEach(filteredPosts) { post in
-                                postCard(post)
-                            }
-
-                            if filteredPosts.isEmpty && !isLoading {
-                                emptySearch
-                            }
+                        if filteredPosts.isEmpty && !isLoading {
+                            emptySearch
                         }
 
                         footer
@@ -162,81 +84,20 @@ struct HomeFeedView: View {
                 await loadPosts()
             }
             .sheet(isPresented: $showCreatePost) {
-                CreatePostView { content, game, mediaURL, mediaType in
-                    await publishPost(
-                        content: content,
-                        game: game,
-                        mediaURL: mediaURL,
-                        mediaType: mediaType
-                    )
+                CreatePostView { content, game in
+                    await publishPost(content: content, game: game)
                 }
                 .preferredColorScheme(.dark)
             }
             .sheet(item: $selectedPostID) { selected in
-                if let index = posts.firstIndex(where: {
-                    $0.id == selected.id
-                }) {
+                if let index = posts.firstIndex(where: { $0.id == selected.id }) {
                     CommentsSheet(post: posts[index]) { newComment in
                         await addComment(newComment, to: posts[index])
                     }
                     .preferredColorScheme(.dark)
                 }
             }
-            .sheet(item: $editingPost) { post in
-                EditPostSheet(post: post) { newContent in
-                    await updatePost(newContent, for: post)
-                }
-                .preferredColorScheme(.dark)
-            }
-            .sheet(isPresented: $showGameFilters) {
-                GameFilterSheet(
-                    games: availableGames,
-                    selectedGames: $selectedGames
-                )
-                .preferredColorScheme(.dark)
-            }
-            .alert(
-                "Delete Post?",
-                isPresented: $showDeleteConfirmation
-            ) {
-                Button("Delete", role: .destructive) {
-                    Task {
-                        await deleteSelectedPost()
-                    }
-                }
-
-                Button("Cancel", role: .cancel) {
-                    postToDelete = nil
-                }
-            } message: {
-                Text("Are you sure you want to delete this post? This action cannot be undone.")
-            }
         }
-    }
-
-    // MARK: - Current User Display Name
-
-    @MainActor
-    private func getCurrentDisplayName() async throws -> String {
-        let profile = try await ProfileAndTournamentService.shared.loadProfile()
-
-        let displayName = profile.displayName.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-
-        if !displayName.isEmpty {
-            return displayName
-        }
-
-        let gamertag = profile.gamertag.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-
-        if !gamertag.isEmpty {
-            return gamertag
-        }
-
-        return "Player"
     }
 
     // MARK: - Firebase
@@ -244,32 +105,13 @@ struct HomeFeedView: View {
     @MainActor
     private func loadPosts() async {
         isLoading = true
-        isLoadingFollowing = true
         feedError = nil
-        followingError = nil
 
         do {
-            let userID = try await DatabaseService.shared.getCurrentUserID()
-            currentUserID = userID
-
             let fetchedPosts = try await DatabaseService.shared.fetchPosts()
             posts = fetchedPosts
 
-            // Load the accounts followed by the current user
-            do {
-                followingUserIDs = try await DatabaseService.shared
-                    .fetchFollowingUserIDs(userID: userID)
-            } catch {
-                followingUserIDs = []
-                followingError = error.localizedDescription
-                print("Error loading following users: \(error.localizedDescription)")
-            }
-
-            isLoadingFollowing = false
-
-            let postIDs = fetchedPosts.compactMap {
-                $0.firestoreID
-            }
+            let postIDs = fetchedPosts.compactMap { $0.firestoreID }
 
             let likedIDs = try await DatabaseService.shared
                 .fetchLikedPostIDs(postIDs: postIDs)
@@ -299,8 +141,6 @@ struct HomeFeedView: View {
 
         } catch {
             feedError = "Couldn't load posts. Please try again."
-            followingError = error.localizedDescription
-            isLoadingFollowing = false
             print("Error loading posts: \(error.localizedDescription)")
         }
 
@@ -308,21 +148,12 @@ struct HomeFeedView: View {
     }
 
     @MainActor
-    private func publishPost(
-        content: String,
-        game: String,
-        mediaURL: String?,
-        mediaType: String?
-    ) async -> Bool {
+    private func publishPost(content: String, game: String) async -> Bool {
         do {
-            let displayName = try await getCurrentDisplayName()
-
             try await DatabaseService.shared.createPost(
-                authorName: displayName,
+                authorName: "Nova",
                 content: content,
-                game: game,
-                mediaURL: mediaURL,
-                mediaType: mediaType
+                game: game
             )
 
             await loadPosts()
@@ -335,97 +166,29 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Edit Post
-
     @MainActor
-    private func updatePost(
-        _ newContent: String,
-        for post: FeedPost
-    ) async -> Bool {
-
+    private func addComment(_ comment: String, to post: FeedPost) async -> Bool {
         guard let firestoreID = post.firestoreID else {
-            feedError = "This post cannot be edited."
+            feedError = "This sample post cannot receive saved comments."
             return false
         }
 
         do {
-            try await DatabaseService.shared.updatePost(
+            try await DatabaseService.shared.addComment(
                 postId: firestoreID,
-                content: newContent
+                authorName: "Nova",
+                text: comment
             )
 
             await loadPosts()
             return true
 
         } catch {
-            feedError = "Couldn't update your post."
-            print("Error updating post: \(error.localizedDescription)")
+            feedError = "Couldn't add your comment."
+            print("Error adding comment: \(error.localizedDescription)")
             return false
         }
     }
-
-    // MARK: - Delete Post
-
-    @MainActor
-    private func deleteSelectedPost() async {
-
-        guard let post = postToDelete,
-              let firestoreID = post.firestoreID else {
-            postToDelete = nil
-            return
-        }
-
-        do {
-            try await DatabaseService.shared.deletePost(
-                postId: firestoreID
-            )
-
-            likedPosts.remove(post.id)
-            savedPosts.remove(post.id)
-
-            postToDelete = nil
-            await loadPosts()
-
-        } catch {
-            feedError = "Couldn't delete your post."
-            print("Error deleting post: \(error.localizedDescription)")
-            postToDelete = nil
-        }
-    }
-
-    // MARK: - Comments
-
-    @MainActor
-    private func addComment(
-        _ comment: String,
-        to post: FeedPost
-    ) async -> FeedComment? {
-
-        guard let firestoreID = post.firestoreID else {
-            feedError = "This sample post cannot receive saved comments."
-            return nil
-        }
-
-        do {
-            let displayName = try await getCurrentDisplayName()
-
-            let newComment = try await DatabaseService.shared.addComment(
-                postId: firestoreID,
-                authorName: displayName,
-                text: comment
-            )
-
-            await loadPosts()
-            return newComment
-
-        } catch {
-            feedError = "Couldn't add your comment."
-            print("Error adding comment: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    // MARK: - Like
 
     @MainActor
     private func toggleLike(for post: FeedPost) {
@@ -461,8 +224,6 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Bookmark
-
     @MainActor
     private func toggleBookmark(for post: FeedPost) {
         guard let firestoreID = post.firestoreID else { return }
@@ -494,7 +255,7 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Header
+    // MARK: Header
 
     private var header: some View {
         HStack {
@@ -511,8 +272,8 @@ struct HomeFeedView: View {
 
             Spacer()
 
-            NavigationLink {
-                NotificationsView()
+            Button {
+                // Notifications will be connected later.
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Circle()
@@ -534,7 +295,7 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Search
+    // MARK: Search
 
     private var searchBar: some View {
         HStack(spacing: 10) {
@@ -560,7 +321,7 @@ struct HomeFeedView: View {
         .clipShape(RoundedRectangle(cornerRadius: 15))
     }
 
-    // MARK: - Stories
+    // MARK: Stories
 
     private var storiesSection: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -629,7 +390,7 @@ struct HomeFeedView: View {
         .frame(width: 65)
     }
 
-    // MARK: - Create Post
+    // MARK: Create Post
 
     private var createPostButton: some View {
         Button {
@@ -671,7 +432,7 @@ struct HomeFeedView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Tournament
+    // MARK: Tournament
 
     private var tournamentCard: some View {
         NavigationLink {
@@ -745,7 +506,7 @@ struct HomeFeedView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Feed Header
+    // MARK: Feed Header
 
     private var feedHeader: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -762,50 +523,14 @@ struct HomeFeedView: View {
 
                 Spacer()
 
-                Button {
-                    showGameFilters = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 18))
-
-                        if !selectedGames.isEmpty {
-                            Text("\(selectedGames.count)")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                    }
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 18))
                     .foregroundColor(mint)
-                    .padding(8)
-                    .background(cardColor, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Filter posts by game")
             }
 
             HStack(spacing: 9) {
                 filterButton("For You")
                 filterButton("Following")
-            }
-
-            if !selectedGames.isEmpty {
-                HStack(spacing: 6) {
-                    Text("Games:")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.gray)
-
-                    Text(selectedGames.sorted().joined(separator: ", "))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(mint)
-
-                    Button {
-                        selectedGames.removeAll()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundColor(.gray)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }
@@ -829,7 +554,7 @@ struct HomeFeedView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Post Card
+    // MARK: Post Card
 
     private func postCard(_ post: FeedPost) -> some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -863,33 +588,6 @@ struct HomeFeedView: View {
 
                 Spacer()
 
-                if post.authorId != nil,
-                   post.authorId == currentUserID,
-                   post.firestoreID != nil {
-
-                    Menu {
-                        Button {
-                            editingPost = post
-                        } label: {
-                            Label("Edit Post", systemImage: "pencil")
-                        }
-
-                        Button(role: .destructive) {
-                            postToDelete = post
-                            showDeleteConfirmation = true
-                        } label: {
-                            Label("Delete Post", systemImage: "trash")
-                        }
-
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.gray)
-                            .frame(width: 32, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                }
-
                 Button {
                     toggleBookmark(for: post)
                 } label: {
@@ -912,7 +610,42 @@ struct HomeFeedView: View {
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
 
-            postMedia(post)
+            ZStack {
+                LinearGradient(
+                    colors: post.gradientColors,
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                Circle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 200, height: 200)
+                    .offset(x: 110, y: -60)
+
+                Image(systemName: post.imageSymbol)
+                    .font(.system(size: 70, weight: .light))
+                    .foregroundColor(.white.opacity(0.8))
+
+                VStack {
+                    Spacer()
+
+                    HStack {
+                        Text(post.game.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .tracking(1)
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.35))
+                            .clipShape(Capsule())
+
+                        Spacer()
+                    }
+                }
+                .padding(13)
+            }
+            .frame(height: 190)
+            .clipShape(RoundedRectangle(cornerRadius: 15))
 
             HStack(spacing: 5) {
                 Image(systemName: "heart.fill")
@@ -978,92 +711,6 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Post Media
-
-    @ViewBuilder
-    private func postMedia(_ post: FeedPost) -> some View {
-        if let mediaURL = post.mediaURL,
-           let url = URL(string: mediaURL) {
-
-            if post.mediaType == "image" {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: .infinity)
-                            .frame(maxHeight: 350)
-                            .background(.black)
-
-                    case .failure:
-                        mediaPlaceholder(post)
-
-                    case .empty:
-                        ProgressView()
-                            .tint(mint)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 190)
-
-                    @unknown default:
-                        mediaPlaceholder(post)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 15))
-
-            } else if post.mediaType == "video" {
-                VideoPlayer(player: AVPlayer(url: url))
-                    .frame(height: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 15))
-
-            } else {
-                mediaPlaceholder(post)
-            }
-
-        } else {
-            mediaPlaceholder(post)
-        }
-    }
-
-    private func mediaPlaceholder(_ post: FeedPost) -> some View {
-        ZStack {
-            LinearGradient(
-                colors: post.gradientColors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            Circle()
-                .fill(Color.white.opacity(0.08))
-                .frame(width: 200, height: 200)
-                .offset(x: 110, y: -60)
-
-            Image(systemName: post.imageSymbol)
-                .font(.system(size: 70, weight: .light))
-                .foregroundColor(.white.opacity(0.8))
-
-            VStack {
-                Spacer()
-
-                HStack {
-                    Text(post.game.uppercased())
-                        .font(.system(size: 9, weight: .bold))
-                        .tracking(1)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.35))
-                        .clipShape(Capsule())
-
-                    Spacer()
-                }
-            }
-            .padding(13)
-        }
-        .frame(height: 190)
-        .clipShape(RoundedRectangle(cornerRadius: 15))
-    }
-
     private func actionLabel(
         icon: String,
         title: String,
@@ -1079,7 +726,7 @@ struct HomeFeedView: View {
         .foregroundColor(color)
     }
 
-    // MARK: - Empty Search
+    // MARK: Empty Search
 
     private var emptySearch: some View {
         VStack(spacing: 10) {
@@ -1091,7 +738,7 @@ struct HomeFeedView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(.white)
 
-            Text("Try changing your search or filters.")
+            Text("Try searching for something else.")
                 .font(.system(size: 11))
                 .foregroundColor(.gray)
         }
@@ -1123,257 +770,17 @@ struct HomeFeedView: View {
     }
 }
 
-// MARK: - Game Filter Sheet
-
-struct GameFilterSheet: View {
-
-    let games: [String]
-    @Binding var selectedGames: Set<String>
-
-    @Environment(\.dismiss) private var dismiss
-
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let cardColor = Color(red: 0.09, green: 0.09, blue: 0.13)
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                background.ignoresSafeArea()
-
-                VStack(alignment: .leading, spacing: 15) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Filter by game")
-                            .font(.system(size: 21, weight: .bold))
-                            .foregroundColor(.white)
-
-                        Text("Choose one or more games to customize your feed.")
-                            .font(.system(size: 12))
-                            .foregroundColor(.gray)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 15)
-
-                    if games.isEmpty {
-                        Text("No games available yet.")
-                            .font(.system(size: 13))
-                            .foregroundColor(.gray)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 35)
-
-                    } else {
-                        List {
-                            ForEach(games, id: \.self) { game in
-                                Button {
-                                    toggleGame(game)
-                                } label: {
-                                    HStack {
-                                        Image(systemName: "gamecontroller.fill")
-                                            .foregroundColor(mint)
-
-                                        Text(game)
-                                            .foregroundColor(.white)
-
-                                        Spacer()
-
-                                        Image(
-                                            systemName: selectedGames.contains(game)
-                                            ? "checkmark.circle.fill"
-                                            : "circle"
-                                        )
-                                        .foregroundColor(
-                                            selectedGames.contains(game) ? mint : .gray
-                                        )
-                                    }
-                                    .padding(.vertical, 5)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .listRowBackground(cardColor)
-                            }
-                        }
-                        .listStyle(.plain)
-                        .scrollContentBackground(.hidden)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    HStack(spacing: 12) {
-                        Button("Clear all") {
-                            selectedGames.removeAll()
-                        }
-                        .foregroundColor(.gray)
-                        .frame(maxWidth: .infinity)
-                        .padding(13)
-                        .background(cardColor)
-                        .clipShape(Capsule())
-
-                        Button("Done") {
-                            dismiss()
-                        }
-                        .fontWeight(.bold)
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(13)
-                        .background(mint)
-                        .clipShape(Capsule())
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 15)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") {
-                        dismiss()
-                    }
-                    .foregroundColor(mint)
-                }
-            }
-        }
-    }
-
-    private func toggleGame(_ game: String) {
-        if selectedGames.contains(game) {
-            selectedGames.remove(game)
-        } else {
-            selectedGames.insert(game)
-        }
-    }
-}
-
-// MARK: - Edit Post Sheet
-
-struct EditPostSheet: View {
-
-    let post: FeedPost
-    let onSave: (String) async -> Bool
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var editedContent: String
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-
-    init(
-        post: FeedPost,
-        onSave: @escaping (String) async -> Bool
-    ) {
-        self.post = post
-        self.onSave = onSave
-        _editedContent = State(initialValue: post.content)
-    }
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                background.ignoresSafeArea()
-
-                VStack(alignment: .leading, spacing: 15) {
-                    Text("Edit your post")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(.white)
-
-                    TextEditor(text: $editedContent)
-                        .scrollContentBackground(.hidden)
-                        .font(.system(size: 14))
-                        .foregroundColor(.white)
-                        .tint(mint)
-                        .padding(10)
-                        .frame(minHeight: 180)
-                        .background(Color.white.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.system(size: 12))
-                            .foregroundColor(.red)
-                    }
-
-                    Text("Your attached photo or video will stay on the post.")
-                        .font(.system(size: 11))
-                        .foregroundColor(.gray)
-
-                    Spacer()
-                }
-                .padding(20)
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel") {
-                        dismiss()
-                    }
-                    .foregroundColor(.gray)
-                    .disabled(isSaving)
-                }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task {
-                            await savePost()
-                        }
-                    } label: {
-                        if isSaving {
-                            ProgressView()
-                                .tint(mint)
-                        } else {
-                            Text("Save")
-                                .fontWeight(.bold)
-                                .foregroundColor(mint)
-                        }
-                    }
-                    .disabled(
-                        editedContent.trimmingCharacters(
-                            in: .whitespacesAndNewlines
-                        ).isEmpty || isSaving
-                    )
-                }
-            }
-            .toolbarTitleDisplayMode(.inline)
-        }
-    }
-
-    @MainActor
-    private func savePost() async {
-        let trimmed = editedContent.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-
-        guard !trimmed.isEmpty else {
-            errorMessage = "Post cannot be empty."
-            return
-        }
-
-        isSaving = true
-        errorMessage = nil
-
-        let success = await onSave(trimmed)
-
-        isSaving = false
-
-        if success {
-            dismiss()
-        } else {
-            errorMessage = "Couldn't save your changes. Please try again."
-        }
-    }
-}
-
-// MARK: - Selected Post
+// MARK: Selected Post
 
 struct SelectedPost: Identifiable {
     let id: UUID
 }
 
-// MARK: - Feed Post Model
+// MARK: Feed Post Model
 
 struct FeedPost: Identifiable {
     let id: UUID
     var firestoreID: String?
-    var authorId: String?
 
     let author: String
     let initials: String
@@ -1381,38 +788,31 @@ struct FeedPost: Identifiable {
     let time: String
     let content: String
     let likes: Int
-    var comments: [FeedComment]
+    var comments: [String]
     let imageSymbol: String
     let avatarColor: Color
     let gradientColors: [Color]
     let verified: Bool
     let isFollowing: Bool
 
-    let mediaURL: String?
-    let mediaType: String?
-
     init(
         id: UUID = UUID(),
         firestoreID: String? = nil,
-        authorId: String? = nil,
         author: String,
         initials: String,
         game: String,
         time: String,
         content: String,
         likes: Int,
-        comments: [FeedComment],
+        comments: [String],
         imageSymbol: String,
         avatarColor: Color,
         gradientColors: [Color],
         verified: Bool,
-        isFollowing: Bool,
-        mediaURL: String? = nil,
-        mediaType: String? = nil
+        isFollowing: Bool
     ) {
         self.id = id
         self.firestoreID = firestoreID
-        self.authorId = authorId
         self.author = author
         self.initials = initials
         self.game = game
@@ -1425,11 +825,7 @@ struct FeedPost: Identifiable {
         self.gradientColors = gradientColors
         self.verified = verified
         self.isFollowing = isFollowing
-        self.mediaURL = mediaURL
-        self.mediaType = mediaType
     }
-
-    // MARK: - Sample Posts
 
     static let samples: [FeedPost] = [
         FeedPost(
@@ -1439,10 +835,7 @@ struct FeedPost: Identifiable {
             time: "12 min ago",
             content: "That last round was INSANE! We really pulled it off 🔥",
             likes: 128,
-            comments: [
-                FeedComment(authorName: "Noor", text: "That clutch was crazy!"),
-                FeedComment(authorName: "Ahmed", text: "GG team!")
-            ],
+            comments: ["That clutch was crazy!", "GG team!"],
             imageSymbol: "target",
             avatarColor: .purple,
             gradientColors: [
@@ -1452,7 +845,6 @@ struct FeedPost: Identifiable {
             verified: true,
             isFollowing: true
         ),
-
         FeedPost(
             author: "Noor",
             initials: "N",
@@ -1460,9 +852,7 @@ struct FeedPost: Identifiable {
             time: "35 min ago",
             content: "Finally reached a new rank! The grind was worth it 🎮",
             likes: 86,
-            comments: [
-                FeedComment(authorName: "Lujain", text: "Congrats!!")
-            ],
+            comments: ["Congrats!!"],
             imageSymbol: "crown.fill",
             avatarColor: .blue,
             gradientColors: [
@@ -1472,7 +862,6 @@ struct FeedPost: Identifiable {
             verified: false,
             isFollowing: true
         ),
-
         FeedPost(
             author: "Ahmed",
             initials: "AH",
@@ -1480,10 +869,7 @@ struct FeedPost: Identifiable {
             time: "1 hour ago",
             content: "Squad night hits different. Who's playing tonight?",
             likes: 54,
-            comments: [
-                FeedComment(authorName: "Ali", text: "I'm in!"),
-                FeedComment(authorName: "Sara", text: "Let's go 🔥")
-            ],
+            comments: ["I'm in!", "Let's go 🔥"],
             imageSymbol: "bolt.fill",
             avatarColor: .orange,
             gradientColors: [
@@ -1496,25 +882,25 @@ struct FeedPost: Identifiable {
     ]
 }
 
-// MARK: - Comments Sheet
+// MARK: Comments Sheet
 
 struct CommentsSheet: View {
     let post: FeedPost
-    let onAdd: (String) async -> FeedComment?
+    let onAdd: (String) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
-
     @State private var commentText = ""
-    @State private var comments: [FeedComment]
+    @State private var comments: [String]
     @State private var isSending = false
     @State private var errorMessage: String?
 
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
+    @ObservedObject private var dropStore = DropStore.shared
+    private var background: Color { dropStore.theme.backgroundColor }
+    private var mint: Color { dropStore.theme.accentColor }
 
     init(
         post: FeedPost,
-        onAdd: @escaping (String) async -> FeedComment?
+        onAdd: @escaping (String) async -> Bool
     ) {
         self.post = post
         self.onAdd = onAdd
@@ -1544,27 +930,23 @@ struct CommentsSheet: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 30)
                             } else {
-                                ForEach(comments) { comment in
+                                ForEach(Array(comments.enumerated()), id: \.offset) { index, comment in
                                     HStack(alignment: .top, spacing: 10) {
                                         Circle()
                                             .fill(Color.purple.opacity(0.3))
                                             .frame(width: 34, height: 34)
                                             .overlay {
-                                                Text(
-                                                    String(
-                                                        comment.authorName.prefix(1)
-                                                    ).uppercased()
-                                                )
-                                                .font(.system(size: 13, weight: .bold))
-                                                .foregroundColor(.white)
+                                                Image(systemName: "person.fill")
+                                                    .font(.system(size: 13))
+                                                    .foregroundColor(.white)
                                             }
 
                                         VStack(alignment: .leading, spacing: 5) {
-                                            Text(comment.authorName)
+                                            Text("Player \(index + 1)")
                                                 .font(.system(size: 12, weight: .bold))
                                                 .foregroundColor(mint)
 
-                                            Text(comment.text)
+                                            Text(comment)
                                                 .font(.system(size: 12))
                                                 .foregroundColor(.white)
                                         }
@@ -1614,9 +996,8 @@ struct CommentsSheet: View {
                             .clipShape(Circle())
                         }
                         .disabled(
-                            commentText.trimmingCharacters(
-                                in: .whitespacesAndNewlines
-                            ).isEmpty || isSending
+                            commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || isSending
                         )
                     }
                     .padding(15)
@@ -1647,10 +1028,10 @@ struct CommentsSheet: View {
         isSending = true
         errorMessage = nil
 
-        let newComment = await onAdd(trimmed)
+        let success = await onAdd(trimmed)
 
-        if let newComment {
-            comments.append(newComment)
+        if success {
+            comments.append(trimmed)
             commentText = ""
         } else {
             errorMessage = "Couldn't add your comment. Please try again."
@@ -1659,8 +1040,6 @@ struct CommentsSheet: View {
         isSending = false
     }
 }
-
-// MARK: - Preview
 
 #Preview {
     HomeFeedView()

@@ -8,6 +8,7 @@ enum SocialListFilter: String, CaseIterable {
 
 struct FriendsListView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var dropStore = DropStore.shared
     private let onJoin: ((String) -> Void)?
     private let onMessage: ((String) -> Void)?
     private let showsBackButton: Bool
@@ -36,9 +37,9 @@ struct FriendsListView: View {
     private var discoveries: [Player] {
         social.players.filter { social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing }
     }
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    private var background: Color { dropStore.theme.backgroundColor }
+    private var card: Color { dropStore.theme.cardColor }
+    private var accent: Color { dropStore.theme.accentColor }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFollowTab: Bool { filter == .followers || filter == .following }
     private func followPlayers(_ ids: Set<String>) -> [Player] {

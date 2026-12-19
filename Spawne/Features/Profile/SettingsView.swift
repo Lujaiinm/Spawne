@@ -1,15 +1,14 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @ObservedObject private var dropStore = DropStore.shared
     @State private var displayName = "Nova"
     @State private var username = "@novaa"
     @State private var bio = "Gaming, good vibes & great people. Always down to play."
-    @State private var selectedTheme = "Midnight"
     @State private var status = "Online"
     @State private var pushAlerts = true
     @State private var showSavedAlert = false
 
-    private let themes = ["Default", "Midnight", "Cyber Pink", "Ocean"]
     private let statuses = ["Online", "In-Game", "Away", "Offline"]
     private let linkedAccounts = [
         ("PlayStation Network", "Nova_PS", "gamecontroller.fill"),
@@ -20,7 +19,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(red: 0.055, green: 0.055, blue: 0.078).ignoresSafeArea()
+                dropStore.theme.backgroundColor.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 18) {
@@ -28,7 +27,7 @@ struct SettingsView: View {
                         VStack(spacing: 12) {
                             ZStack(alignment: .bottomTrailing) {
                                 Circle()
-                                    .fill(Color(red: 0.42, green: 0.17, blue: 0.85))
+                                    .fill(dropStore.theme.glowColor)
                                     .frame(width: 82, height: 82)
                                     .overlay(
                                         Text(String(displayName.prefix(1)))
@@ -39,7 +38,7 @@ struct SettingsView: View {
                                 Image(systemName: "camera.fill")
                                     .font(.caption2.bold())
                                     .padding(6)
-                                    .background(Color(red: 0.0, green: 0.96, blue: 0.83))
+                                    .background(dropStore.theme.accentColor)
                                     .foregroundColor(.black)
                                     .clipShape(Circle())
                             }
@@ -60,7 +59,7 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                         }
                         .padding()
-                        .background(Color(red: 0.10, green: 0.11, blue: 0.16))
+                        .background(dropStore.theme.cardColor)
                         .cornerRadius(16)
 
                         // Profile Details
@@ -85,7 +84,7 @@ struct SettingsView: View {
                             }
                         }
                         .padding()
-                        .background(Color(red: 0.10, green: 0.11, blue: 0.16))
+                        .background(dropStore.theme.cardColor)
                         .cornerRadius(16)
 
                         // Theme & Preferences
@@ -94,35 +93,26 @@ struct SettingsView: View {
                                 .font(.headline)
                                 .foregroundColor(.white)
 
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(themes, id: \.self) { theme in
-                                        Button {
-                                            selectedTheme = theme
-                                        } label: {
-                                            Text(theme)
-                                                .font(.caption.bold())
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 8)
-                                                .background(
-                                                    selectedTheme == theme
-                                                    ? Color(red: 0.42, green: 0.17, blue: 0.85)
-                                                    : Color.black.opacity(0.3)
-                                                )
-                                                .foregroundColor(.white)
-                                                .cornerRadius(10)
-                                        }
-                                    }
+                            HStack(spacing: 10) {
+                                Circle().fill(dropStore.theme.accentColor).frame(width: 14, height: 14)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(dropStore.theme.name).font(.subheadline.bold()).foregroundColor(.white)
+                                    Text("Equipped from Rewards").font(.caption).foregroundColor(.secondary)
                                 }
+                                Spacer()
+                                Image(systemName: "checkmark.seal.fill").foregroundColor(dropStore.theme.accentColor)
                             }
+                            .padding(12)
+                            .background(dropStore.theme.backgroundColor.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
 
                             Toggle("Match & Tournament Alerts", isOn: $pushAlerts)
                                 .font(.subheadline)
                                 .foregroundColor(.white)
-                                .tint(Color(red: 0.0, green: 0.96, blue: 0.83))
+                                .tint(dropStore.theme.accentColor)
                         }
                         .padding()
-                        .background(Color(red: 0.10, green: 0.11, blue: 0.16))
+                        .background(dropStore.theme.cardColor)
                         .cornerRadius(16)
 
                         // Linked Platforms
@@ -134,7 +124,7 @@ struct SettingsView: View {
                             ForEach(linkedAccounts, id: \.0) { platform, handle, icon in
                                 HStack {
                                     Image(systemName: icon)
-                                        .foregroundColor(Color(red: 0.0, green: 0.96, blue: 0.83))
+                                        .foregroundColor(dropStore.theme.accentColor)
                                         .frame(width: 24)
                                     Text(platform)
                                         .font(.subheadline)
@@ -148,7 +138,7 @@ struct SettingsView: View {
                             }
                         }
                         .padding()
-                        .background(Color(red: 0.10, green: 0.11, blue: 0.16))
+                        .background(dropStore.theme.cardColor)
                         .cornerRadius(16)
 
                         Button {
@@ -158,7 +148,7 @@ struct SettingsView: View {
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding()
-                                .background(Color(red: 0.0, green: 0.96, blue: 0.83))
+                                .background(dropStore.theme.accentColor)
                                 .foregroundColor(.black)
                                 .cornerRadius(14)
                         }
