@@ -13,6 +13,7 @@ struct ChatRoomView: View {
     @State private var messages: [ChatMessage] = []
     @State private var isLoadingMessages = true
     @State private var lastMarkedMessageId: String?
+    @State private var showInviteConfirm = false
     @State private var presence: PresenceState = .offline
     @State private var listener: ListenerRegistration?
     @State private var errorMessage = ""
@@ -59,6 +60,12 @@ struct ChatRoomView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
+        .confirmationDialog("Invite \(title) to play?", isPresented: $showInviteConfirm, titleVisibility: .visible) {
+            Button("Send game invite") {
+                sendInvite()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .task {
             await openChat()
         }
@@ -144,6 +151,18 @@ struct ChatRoomView: View {
         }
     }
 
+    private func sendInvite() {
+        errorMessage = ""
+
+        Task {
+            do {
+                try await ChatService.shared.sendMessage("🎮 Want to squad up? Let's play!", in: chat, from: userId)
+            } catch {
+                errorMessage = error.friendlyDescription(action: "send this invite")
+            }
+        }
+    }
+
     // MARK: Header
 
     private var header: some View {
@@ -182,17 +201,22 @@ struct ChatRoomView: View {
 
             Spacer()
 
-            Circle()
-                .fill(ChatPalette.card)
-                .frame(width: 40, height: 40)
-                .overlay(
-                    Circle().stroke(ChatPalette.border, lineWidth: 1)
-                )
-                .overlay(
-                    Image(systemName: "gamecontroller")
-                        .font(.system(size: 16))
-                        .foregroundColor(ChatPalette.accentText)
-                )
+            Button(action: {
+                showInviteConfirm = true
+            }) {
+                Circle()
+                    .fill(ChatPalette.card)
+                    .frame(width: 40, height: 40)
+                    .overlay(
+                        Circle().stroke(ChatPalette.border, lineWidth: 1)
+                    )
+                    .overlay(
+                        Image(systemName: "gamecontroller")
+                            .font(.system(size: 16))
+                            .foregroundColor(ChatPalette.accentText)
+                    )
+            }
+            .accessibilityLabel("Invite to play")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
