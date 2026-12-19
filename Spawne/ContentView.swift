@@ -2,70 +2,117 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject private var store = DropStore.shared
+    @ObservedObject private var inbox = InboxStore.shared
     @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
     @State private var activeDestination: PlayHubView.Destination?
 
-    var body: some View {
-        TabView(selection: $selectedTab) {
-            HomeFeedView()
-                .tabItem {
-                    Label("Home", systemImage: "house")
-                }
-                .tag(0)
-
-            FriendsListView(
-                onJoin: { _ in
-                    selectedTab = 2
-                },
-                onMessage: { handle in
-                    requestedChatHandle = handle
-                    selectedTab = 3
-                }
-            )
+    private var homeTab: some View {
+        HomeFeedView()
             .tabItem {
-                Label("Social", systemImage: "person.2")
+                Label("Home", systemImage: "house")
             }
-            .tag(1)
+            .tag(0)
+    }
 
-            PlayHubView()
-                .tabItem {
-                    Label("Play", systemImage: "gamecontroller")
-                }
-                .tag(2)
+    private var socialTab: some View {
+        FriendsListView(
+            onJoin: { _ in
+                selectedTab = 2
+            },
+            onMessage: { handle in
+                requestedChatHandle = handle
+                selectedTab = 3
+            }
+        )
+        .tabItem {
+            Label("Social", systemImage: "person.2")
+        }
+        .tag(1)
+    }
 
-            MessagesView(requestedHandle: $requestedChatHandle)
-                .tabItem {
-                    Label("Inbox", systemImage: "bubble.left")
-                }
-                .tag(3)
+    private var playTab: some View {
+        PlayHubView()
+            .tabItem {
+                Label("Play", systemImage: "gamecontroller")
+            }
+            .tag(2)
+    }
 
-            ProfileView()
-                .tabItem {
-                    Label("Profile", systemImage: "line.3.horizontal")
-                }
-                .tag(4)
+    private var inboxTab: some View {
+        MessagesView(requestedHandle: $requestedChatHandle)
+            .tabItem {
+                Label("Inbox", systemImage: "bubble.left")
+            }
+            .badge(inbox.unreadNotifications)
+            .tag(3)
+    }
+
+    private var profileTab: some View {
+        ProfileView()
+            .tabItem {
+                Label("Profile", systemImage: "line.3.horizontal")
+            }
+            .tag(4)
+    }
+
+    private var tabs: some View {
+        TabView(selection: $selectedTab) {
+            homeTab
+            socialTab
+            playTab
+            inboxTab
+            profileTab
         }
         .tint(store.palette.first ?? PT.accent)
-        .task {
-            store.start()
-            while !Task.isCancelled {
-                store.refreshDay()
-                try? await Task.sleep(for: .seconds(15))
+    }
+
+    private var tabsWithInbox: some View {
+        tabs
+            .toast($inbox.toast) { data in
+                inbox.open(data)
             }
-        }
-        .onChange(of: phase) { _, phase in
-            if phase == .active { store.refreshDay() }
-        }
-        .alert("Daily Drop & Rewards", isPresented: Binding(
+            .onChange(of: inbox.pendingChatId) { _, chatId in
+                if chatId != nil {
+                    selectedTab = 3
+                }
+            }
+    }
+
+    private var issueIsShown: Binding<Bool> {
+        Binding(
             get: { store.issue != nil },
-            set: { if !$0 { store.issue = nil } }
-        )) {
-            Button("Retry") { store.retry() }
-            Button("Close", role: .cancel) {}
-        } message: { Text(store.issue ?? "") }
-        .preferredColorScheme(.dark)
+            set: { shown in
+                if !shown {
+                    store.issue = nil
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        tabsWithInbox
+            .task {
+                store.start()
+                inbox.start()
+                while !Task.isCancelled {
+                    store.refreshDay()
+                    try? await Task.sleep(for: .seconds(15))
+                }
+            }
+            .onChange(of: phase) { _, phase in
+                if phase == .active {
+                    store.refreshDay()
+                }
+            }
+            .alert("Daily Drop & Rewards", isPresented: issueIsShown) {
+                Button("Retry") { store.retry() }
+                Button("Close", role: .cancel) {}
+            } message: {
+                Text(store.issue ?? "")
+            }
+            .preferredColorScheme(.dark)
     }
 }
 

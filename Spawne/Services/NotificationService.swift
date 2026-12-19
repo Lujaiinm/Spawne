@@ -69,6 +69,25 @@ final class NotificationService {
             .updateData(["isRead": true])
     }
 
+    func markChatNotificationsAsRead(chatId: String, userId: String) async throws {
+        let unread = try await notifications(for: userId)
+            .whereField("chatId", isEqualTo: chatId)
+            .whereField("isRead", isEqualTo: false)
+            .getDocuments()
+
+        guard !unread.documents.isEmpty else {
+            return
+        }
+
+        let batch = database.batch()
+
+        for document in unread.documents {
+            batch.updateData(["isRead": true], forDocument: document.reference)
+        }
+
+        try await batch.commit()
+    }
+
     func markAllAsRead(_ items: [NotificationItem], userId: String) async throws {
         let unreadIds = items.filter { !$0.isRead }.compactMap(\.id)
 
