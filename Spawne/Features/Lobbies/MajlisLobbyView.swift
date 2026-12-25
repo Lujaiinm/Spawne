@@ -1,16 +1,37 @@
-// Sprint 3 – Majlis hospitality and cultural treasures.
-// Replaces only the existing Feature 5 MajlisLobbyView.
 import SwiftUI
 import Foundation
 import FirebaseAuth
 import FirebaseFirestore
+
+// Keep the stored IDs, room metadata and treasure progress compatible with existing rooms.
+extension MajlisDestination {
+    var chatTitle: String {
+        switch self {
+        case .gaming: return "Gaming Majlis"
+        case .lateNight: return "Late Night Talks"
+        case .bahrain: return "Bahrain Majlis"
+        }
+    }
+
+    var chatTopic: String {
+        switch self {
+        case .gaming: return "Arabic + English · Gaming talk"
+        case .lateNight: return "Late-night conversations"
+        case .bahrain: return "Local community chat"
+        }
+    }
+}
 
 struct MajlisLobbyView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var treasures = MajlisTreasureService()
     private let service = MajlisService()
     private let rooms = MajlisDestination.allCases
-    @State private var selectedRoom = 0
+    @State private var selectedRoom: Int
+
+    init(initialRoom: MajlisDestination = .gaming) {
+        _selectedRoom = State(initialValue: MajlisDestination.allCases.firstIndex(of: initialRoom) ?? 0)
+    }
     @State private var snapshots: [MajlisRoom] = []
     @State private var uid: String?
     @State private var authListener: AuthStateDidChangeListenerHandle?
@@ -37,7 +58,10 @@ struct MajlisLobbyView: View {
     private var isJoined: Bool { me != nil && leavingRoomID != room.rawValue }
     private var isMuted: Bool { me?.isMuted == true }
     private var handRaised: Bool { me?.handRaised == true }
-    private var canJoin: Bool { loaded && !busy && !isJoined && leavingRoomID != room.rawValue && members.count < 6 }
+    private var canJoin: Bool {
+        guard let uid, loaded, !busy, leavingRoomID == nil else { return false }
+        return members.count < 6 && !snapshots.contains { $0.members[uid] != nil }
+    }
     private var canShare: Bool { loaded && isJoined && !busy && treasures.ready }
     private var seatedMembers: [MajlisSeat] {
         members.keys.sorted().compactMap { id in
@@ -221,6 +245,7 @@ struct MajlisLobbyView: View {
                 .frame(maxWidth: 580)
                 .frame(maxWidth: .infinity)
             }
+            .onChange(of: selectedRoom) { _, _ in proxy.scrollTo("majlis-top", anchor: .top) }
             .onChange(of: showTreasures) { _, _ in proxy.scrollTo("majlis-top", anchor: .top) }
         }
         .overlay {
@@ -253,7 +278,7 @@ struct MajlisLobbyView: View {
                     .background(MajlisPalette.card, in: Circle())
                     .overlay { Circle().strokeBorder(MajlisPalette.gold.opacity(0.35)) }
             }
-            .buttonStyle(.plain).accessibilityLabel("Back to Play")
+            .buttonStyle(.plain).accessibilityLabel("Back to lobbies")
             VStack(alignment: .leading, spacing: 4) {
                 Text("COMMUNITY ROOMS").font(.system(size: 9, weight: .bold)).tracking(1.5)
                     .foregroundStyle(MajlisPalette.gold)
@@ -302,8 +327,8 @@ struct MajlisLobbyView: View {
                 Spacer()
                 Text("\(members.count)/6 seated").font(.caption.bold()).foregroundStyle(MajlisPalette.gold)
             }
-            Text(room.name).font(.title2.bold())
-            Text(room.subtitle + " · A space to relax with friends")
+            Text(room.chatTitle).font(.title2.bold())
+            Text(room.chatTopic)
                 .font(.caption).foregroundStyle(MajlisPalette.muted)
             MajlisDecorationView(seats: seatedMembers, equipped: treasures.displayed,
                                  canJoin: canJoin, canShare: canShare,
@@ -350,33 +375,71 @@ struct MajlisLobbyView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
-            control(isMuted ? "Unmute" : "Mute", icon: isMuted ? "mic.slash" : "mic", color: MajlisPalette.gold) {
-                let destination = room
-                let enabled = !isMuted
-                perform { try await service.setControl(.isMuted, enabled: enabled, in: destination) }
-            }.disabled(!isJoined).opacity(isJoined ? 1 : 0.45)
-            control(handRaised ? "Lower hand" : "Raise hand", icon: "hand.raised", color: MajlisPalette.gold) {
-                let destination = room
-                let enabled = !handRaised
-                perform { try await service.setControl(.handRaised, enabled: enabled, in: destination) }
-            }.disabled(!isJoined).opacity(isJoined ? 1 : 0.45)
-            control(isJoined ? "Leave" : "Join", icon: isJoined ? "rectangle.portrait.and.arrow.right" : "person.badge.plus",
-                    color: isJoined ? .pink : MajlisPalette.green) {
-                if isJoined { leaveRoom() } else { joinRoom() }
-            }.disabled(!isJoined && !canJoin)
+        HStack(spacing: 12) {
+            if isJoined {
+                HStack(spacing: 4) {
+                    control(isMuted ? "Unmute" : "Mute", icon: isMuted ? "mic.slash.fill" : "mic.fill",
+                            active: isMuted, color: .pink) {
+                        let destination = room
+                        let enabled = !isMuted
+                        perform { try await service.setControl(.isMuted, enabled: enabled, in: destination) }
+                    }
+                    Divider().frame(height: 22)
+                    control(handRaised ? "Lower hand" : "Raise hand", icon: "hand.raised",
+                            active: handRaised, color: MajlisPalette.gold) {
+                        let destination = room
+                        let enabled = !handRaised
+                        perform { try await service.setControl(.handRaised, enabled: enabled, in: destination) }
+                    }
+                }
+                .padding(4)
+                .background(MajlisPalette.card, in: RoundedRectangle(cornerRadius: 15))
+                .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(MajlisPalette.gold.opacity(0.24)) }
+
+                Button(role: .destructive, action: leaveRoom) {
+                    Image(systemName: "phone.down.fill").font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 54)
+                        .background(Color(red: 0.83, green: 0.18, blue: 0.23),
+                                    in: RoundedRectangle(cornerRadius: 15))
+                }
+                .accessibilityLabel("Leave Majlis")
+            } else if let uid, let current = snapshots.first(where: { $0.members[uid] != nil }),
+                      let index = rooms.firstIndex(where: { $0.rawValue == current.id }) {
+                Button {
+                    selectRoom(index)
+                } label: {
+                    Label("Return to " + rooms[index].chatTitle, systemImage: "arrow.uturn.left")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(MajlisPalette.card, in: RoundedRectangle(cornerRadius: 14))
+                }
+            } else {
+                Button(action: joinRoom) {
+                    Label(members.count >= 6 ? "Room full" : "Join Majlis", systemImage: "person.badge.plus")
+                        .foregroundStyle(MajlisPalette.background)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(MajlisPalette.gold, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .disabled(!canJoin)
+            }
         }
+        .buttonStyle(.plain)
+        .font(.subheadline.bold())
     }
 
-    private func control(_ name: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+    private func control(_ title: String, icon: String, active: Bool, color: Color,
+                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: icon).font(.headline)
-                Text(name).font(.caption2.bold())
+            ViewThatFits(in: .horizontal) {
+                Label(title, systemImage: icon).fixedSize()
+                Image(systemName: icon)
             }
-            .foregroundStyle(color).frame(maxWidth: .infinity, minHeight: 62)
-            .background(MajlisPalette.card, in: RoundedRectangle(cornerRadius: 15))
-        }.buttonStyle(.plain)
+            .foregroundStyle(active ? color : MajlisPalette.cream)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
+            .background(active ? color.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(title))
     }
 
     private var hospitalityBar: some View {
@@ -418,15 +481,22 @@ struct MajlisLobbyView: View {
         }
     }
 
+    private func selectRoom(_ index: Int) {
+        guard selectedRoom != index else { return }
+        selectedRoom = index
+        draft = ""
+        updateChat()
+    }
+
     private func roomRow(_ index: Int) -> some View {
         Button {
-            if selectedRoom != index { selectedRoom = index; draft = ""; updateChat() }
+            selectRoom(index)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "house.fill").foregroundStyle(MajlisPalette.gold)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(rooms[index].name).font(.subheadline.bold())
-                    Text(rooms[index].subtitle).font(.caption2).foregroundStyle(MajlisPalette.muted)
+                    Text(rooms[index].chatTitle).font(.subheadline.bold())
+                    Text(rooms[index].chatTopic).font(.caption2).foregroundStyle(MajlisPalette.muted)
                 }
                 Spacer()
                 if snapshots.contains(where: { snapshot in
@@ -448,10 +518,10 @@ struct MajlisLobbyView: View {
     private var roomChat: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Room chat").font(.headline)
-            Text("Welcome to \(room.name)!").font(.footnote).foregroundStyle(MajlisPalette.muted)
+            Text("Welcome to \(room.chatTitle)!").font(.footnote).foregroundStyle(MajlisPalette.muted)
             ForEach(messages) { message in
                 HStack(alignment: .top, spacing: 6) {
-                    Text(message.senderID == uid ? "You" : message.senderName)
+                    Text(message.senderID == uid ? "You" : (members[message.senderID]?.name ?? message.senderName))
                         .font(.footnote.bold()).foregroundStyle(MajlisPalette.gold)
                     Text(message.text).font(.footnote)
                 }

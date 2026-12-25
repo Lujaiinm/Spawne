@@ -3,6 +3,33 @@ import FirebaseAuth
 import FirebaseFirestore
 import Foundation
 
+// Display names and gamertags are independent. Only publish the two approved fields.
+struct PlayerIdentity: Sendable {
+    let name: String
+    let handle: String
+
+    nonisolated init(uid: String, fields: [String: Any], fallback: String = "") {
+        func first(_ keys: [String], or defaultValue: String) -> String {
+            for key in keys {
+                if let raw = fields[key] as? String {
+                    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !value.isEmpty { return String(value.prefix(60)) }
+                }
+            }
+            return defaultValue
+        }
+        let oldName = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        name = first(["displayName", "username"], or: oldName.isEmpty ? "Player \(uid.prefix(5))" : String(oldName.prefix(60)))
+        handle = first(["gamertag", "handle"], or: "@\(uid.prefix(6))")
+    }
+
+    nonisolated static func read(_ transaction: Transaction, user: DocumentReference,
+                                 fallback: String) throws -> String {
+        let fields = try transaction.getDocument(user).data() ?? [:]
+        return PlayerIdentity(uid: user.documentID, fields: fields, fallback: fallback).name
+    }
+}
+
 struct FriendPlayer: Identifiable {
     let id: String
     let name: String
@@ -137,24 +164,32 @@ final class FriendsService: ObservableObject {
         }
         let token = session
         let db = Firestore.firestore()
-        let snapshot = try await db.collection("users").document(uid).getDocument()
-        let fields = snapshot.data() ?? [:]
-        guard session == token, Auth.auth().currentUser?.uid == uid else { throw CancellationError() }
-        guard fields["isPrivate"] as? Bool != true else {
-            throw NSError(domain: "Friends", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Turn off Private profile before sharing your player card."
-            ])
+        let user = db.collection("users").document(uid)
+        let card = db.collection("spawnePlayersPublic").document(uid)
+        // A simultaneous profile edit must not be overwritten by a stale refresh.
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let fields = try transaction.getDocument(user).data() ?? [:]
+                guard Auth.auth().currentUser?.uid == uid else { throw CancellationError() }
+                guard fields["isPrivate"] as? Bool != true else {
+                    throw NSError(domain: "Friends", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: "Turn off Private profile before sharing your player card."
+                    ])
+                }
+                let identity = PlayerIdentity(uid: uid, fields: fields)
+                let playing = fields["isPlaying"] as? Bool ?? (fields["status"] as? String == "playing")
+                let cardFields: [String: Any] = [
+                    "name": identity.name, "handle": identity.handle,
+                    "activity": String((fields["activity"] as? String ?? "").prefix(80)),
+                    "isPlaying": playing
+                ]
+                transaction.setData(cardFields, forDocument: card, merge: true)
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
         }
-        let name = fields["displayName"] as? String ?? fields["username"] as? String ?? "Player \(uid.prefix(5))"
-        let handle = fields["gamertag"] as? String ?? fields["handle"] as? String ?? "@\(uid.prefix(6))"
-        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let gamertag = handle.trimmingCharacters(in: .whitespacesAndNewlines)
-        try await db.collection("spawnePlayersPublic").document(uid).setData([
-            "name": String((displayName.isEmpty ? "Player \(uid.prefix(5))" : displayName).prefix(60)),
-            "handle": String((gamertag.isEmpty ? "@\(uid.prefix(6))" : gamertag).prefix(60)),
-            "activity": String((fields["activity"] as? String ?? "").prefix(80)),
-            "isPlaying": fields["isPlaying"] as? Bool ?? (fields["status"] as? String == "playing")
-        ], merge: true)
         guard session == token, Auth.auth().currentUser?.uid == uid else { throw CancellationError() }
     }
 
