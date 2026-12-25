@@ -3,7 +3,7 @@ import SwiftUI
 
 struct AccountGateView: View {
     @State private var userID: String?
-    @State private var suggestedUsername: String?
+    @State private var suggestedGamertag: String?
     @State private var didResolveSession = false
     @State private var listener: AuthStateDidChangeListenerHandle?
 
@@ -14,9 +14,13 @@ struct AccountGateView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(red: 0.06, green: 0.05, blue: 0.10))
             } else if let userID {
-                if let suggestedUsername {
+                if let suggestedGamertag {
                     NavigationStack {
-                        UsernameSettingsView(suggestion: suggestedUsername) { self.suggestedUsername = nil }
+                        GamertagSettingsView(
+                            suggestion: suggestedGamertag,
+                            onSaved: { _ in self.suggestedGamertag = nil },
+                            onSkip: { self.suggestedGamertag = nil }
+                        )
                     }
                 } else {
                     ContentView().id(userID)
@@ -35,7 +39,7 @@ struct AccountGateView: View {
                     if userID != nextUserID {
                         InboxStore.shared.stop()
                         DropStore.shared.endAccountSession()
-                        suggestedUsername = nextUserID == nil ? nil : AuthService.shared.takeRegistrationUsername()
+                        suggestedGamertag = nextUserID == nil ? nil : AuthService.shared.takeRegistrationGamertag()
                         userID = nextUserID
                     }
                     didResolveSession = true

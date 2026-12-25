@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AccountSettingsView: View {
+    var onGamertagSaved: ((String) -> Void)? = nil
     @State private var isGuest = AuthService.shared.isGuest
     @State private var showLink = false
     @State private var confirmingSignOut = false
@@ -16,7 +17,6 @@ struct AccountSettingsView: View {
                     if let email = AuthService.shared.currentEmail {
                         LabeledContent("Email", value: email)
                     }
-                    NavigationLink("Sign-in username") { UsernameSettingsView() }
                     if AuthService.shared.currentEmail != nil {
                         NavigationLink("Change email") { ChangeEmailView() }
                     }
@@ -25,6 +25,10 @@ struct AccountSettingsView: View {
                             .navigationBarTitleDisplayMode(.inline)
                     }
                 }
+            }
+
+            Section {
+                NavigationLink("Gamertag") { GamertagSettingsView(onSaved: onGamertagSaved) }
             }
 
             Section {

@@ -23,7 +23,7 @@ struct LoginView: View {
     @State private var mode: Mode
     @State private var email: String
     @State private var password = ""
-    @State private var registrationUsername = ""
+    @State private var registrationGamertag = ""
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
@@ -51,35 +51,59 @@ struct LoginView: View {
                     }
                 }
 
-                VStack(spacing: 12) {
-                    TextField(mode == .signIn ? "Email or username" : "Email address", text: $email)
-                        .textContentType(mode == .signIn ? .username : .emailAddress)
-                        .keyboardType(mode == .signIn ? .default : .emailAddress)
+                if mode == .signIn || mode == .createAccount {
+                    Picker("Account action", selection: Binding(get: { mode }, set: { changeMode($0) })) {
+                        Text("Sign in").tag(Mode.signIn)
+                        Text("Create account").tag(Mode.createAccount)
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.large)
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Email address")
+                        .font(.subheadline.weight(.semibold))
+                    TextField("Email address", text: $email)
+                        .textContentType(.emailAddress)
+                        .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(14)
                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
 
                     if mode == .createAccount {
-                        TextField("Username (optional)", text: $registrationUsername)
+                        TextField("Gamertag (optional)", text: $registrationGamertag)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(14)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                        Text("Your email lets you reset your password. You can choose or change a sign-in username later.")
+                        Text("Your gamertag is shown on your player card. Use your email to sign in and reset your password.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     if mode != .resetPassword {
+                        HStack(spacing: 10) {
+                            Text("Password").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if mode == .signIn {
+                                Button("Forgot password?") { changeMode(.resetPassword) }
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color(red: 0.80, green: 0.73, blue: 1))
+                                    .frame(minHeight: 44)
+                            }
+                        }
                         SecureField("Password", text: $password)
                             .textContentType(mode == .signIn ? .password : .newPassword)
                             .padding(14)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
+                .padding(16)
+                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.12)))
 
                 if let errorMessage {
                     Text(errorMessage).font(.footnote).foregroundStyle(.pink)
@@ -98,7 +122,8 @@ struct LoginView: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.37, green: 0.20, blue: 0.73))
+                .tint(Color(red: 0.75, green: 0.64, blue: 1))
+                .foregroundStyle(Color(red: 0.10, green: 0.05, blue: 0.19))
                 .disabled(cleanEmail.isEmpty || (mode != .resetPassword && password.isEmpty))
 
                 actions
@@ -121,17 +146,23 @@ struct LoginView: View {
     private var actions: some View {
         switch mode {
         case .signIn:
-            Button("Forgot password?") { changeMode(.resetPassword) }
-            Button("Create an account") { changeMode(.createAccount) }
-            Button("Continue as guest") {
+            Button {
                 Task { await run { try await AuthService.shared.continueAsGuest() } }
+            } label: {
+                Label("Continue as guest", systemImage: "person")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
-        case .resetPassword, .createAccount:
+            .buttonStyle(.plain)
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.18)))
+        case .resetPassword:
             if embedded {
-                Button("Done") { dismiss() }
+                Button("Done") { dismiss() }.frame(minHeight: 44)
             } else {
-                Button("Back to sign in") { changeMode(.signIn) }
+                Button("Back to sign in") { changeMode(.signIn) }.frame(minHeight: 44)
             }
+        case .createAccount:
+            EmptyView()
         case .linkGuest:
             Button("Cancel") { dismiss() }
         }
@@ -149,22 +180,18 @@ struct LoginView: View {
     private func submit() async {
         let email = cleanEmail
         let password = password
-        let providedUsername = registrationUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        if mode == .createAccount, !providedUsername.isEmpty, UsernameService.normalized(providedUsername) == nil {
-            errorMessage = "Use 3–24 letters, numbers, or underscores for your username."
+        let providedGamertag = registrationGamertag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .createAccount, !providedGamertag.isEmpty, ProfileAndTournamentService.normalizedGamertag(providedGamertag) == nil {
+            errorMessage = "Use 3–24 letters, numbers, or underscores for your gamertag."
             return
         }
         await run {
             switch mode {
             case .signIn:
-                if email.contains("@"), !email.hasPrefix("@") {
-                    try await AuthService.shared.signIn(email: email, password: password)
-                } else {
-                    try await UsernameService.signIn(username: email, password: password)
-                }
+                try await AuthService.shared.signIn(email: email, password: password)
             case .createAccount:
                 try await AuthService.shared.createAccount(email: email, password: password,
-                                                         username: UsernameService.normalized(providedUsername))
+                                                         gamertag: ProfileAndTournamentService.normalizedGamertag(providedGamertag))
             case .resetPassword:
                 try await AuthService.shared.resetPassword(email: email)
                 successMessage = "If an account uses this email, check your inbox for a reset link."
