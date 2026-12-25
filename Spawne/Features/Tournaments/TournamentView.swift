@@ -14,7 +14,13 @@ struct TournamentView: View {
     @State private var isAdmin = false
     @State private var accessChecked = false
     @State private var showCreate = false
+    @State private var editingTournament: TournamentModel?
     @State private var showBracket = false
+    @State private var confirmWithdrawal = false
+    @State private var confirmCancellation = false
+    @State private var selectedMatch: BracketMatch?
+    @State private var leftScore = ""
+    @State private var rightScore = ""
 
     private var tournament: TournamentModel? {
         tournaments.first { $0.id == selectedID }
@@ -35,15 +41,17 @@ struct TournamentView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                         if staffTools && accessChecked {
-                            Label(isAdmin ? "Admin" : canHost ? "Game Host" : "Player", systemImage: "person.badge.key")
-                            if !canHost && !isAdmin {
-                                Text("Host and admin actions require a role assigned to your Firebase account.")
-                                    .foregroundStyle(PT.textSecondary)
-                                if let uid {
-                                    LabeledContent("Firebase account ID", value: uid)
-                                        .font(.footnote)
-                                        .textSelection(.enabled)
+                            if canHost { Label("Game Host", systemImage: "flag") }
+                            if isAdmin { Label("Admin", systemImage: "person.badge.key") }
+                            if !canHost && !isAdmin { Label("Player", systemImage: "person.crop.circle") }
+                            LabeledContent("Signed in as", value: AuthService.shared.currentEmail ?? "Guest")
+                                .font(.footnote)
+                            if let uid {
+                                Button("Copy Firebase account ID", systemImage: "doc.on.doc") {
+                                    UIPasteboard.general.string = uid
                                 }
+                                .font(.footnote)
+                                .frame(minHeight: 44)
                             }
                         }
                         if canHost {
@@ -75,15 +83,29 @@ struct TournamentView: View {
                             if staffTools && isAdmin {
                                 registrationManagement(for: tournament)
                             }
-                            if !staffTools && isRegistered {
-                                registeredCard(tournament)
-                            } else if !staffTools && tournament.acceptsRegistration,
-                                      tournament.registeredUserIds.count < tournament.maxTeams {
-                                PTPrimaryButton(title: isUpdating ? "Registering…" : "Register") {
-                                    Task { await updateRegistration(in: tournament, registered: true) }
-                                }
-                                .disabled(isUpdating)
+                            if staffTools && (isAdmin || (canHost && tournament.createdBy == uid))
+                                && tournament.bracketEntrants.isEmpty && tournament.status != TournamentStatus.cancelled.rawValue {
+                                Button("Edit tournament", systemImage: "pencil") { editingTournament = tournament }
+                                    .frame(minHeight: 44)
+                                    .disabled(isUpdating)
                             }
+                            if !staffTools {
+                                if tournament.status == TournamentStatus.cancelled.rawValue {
+                                    Label("Tournament cancelled", systemImage: "xmark.circle")
+                                } else if isRegistered {
+                                    registeredCard(tournament)
+                                } else if !tournament.acceptsRegistration {
+                                    Label("Registration is closed", systemImage: "lock")
+                                } else if tournament.registeredUserIds.count >= tournament.maxTeams {
+                                    Label("Tournament is full", systemImage: "person.2")
+                                } else {
+                                    PTPrimaryButton(title: isUpdating ? "Registering…" : "Register") {
+                                        Task { await updateRegistration(in: tournament, registered: true) }
+                                    }
+                                    .disabled(isUpdating)
+                                }
+                            }
+                            bracketSection(tournament)
                             if !staffTools { howItWorks }
                         } else if errorMessage == nil {
                             Text("No tournaments scheduled.")
@@ -102,6 +124,45 @@ struct TournamentView: View {
         .task { await loadTournaments() }
         .refreshable { await loadTournaments() }
         .onChange(of: selectedID) { _, _ in showBracket = false }
+        .confirmationDialog("Cancel your registration?", isPresented: $confirmWithdrawal, titleVisibility: .visible) {
+            Button("Withdraw", role: .destructive) {
+                if let tournament { Task { await updateRegistration(in: tournament, registered: false) } }
+            }
+            Button("Keep registration", role: .cancel) {}
+        }
+        .confirmationDialog("Cancel this tournament?", isPresented: $confirmCancellation, titleVisibility: .visible) {
+            Button("Cancel tournament", role: .destructive) {
+                if let tournament { Task { await changeStatus(.cancelled, for: tournament) } }
+            }
+            Button("Keep tournament", role: .cancel) {}
+        }
+        .sheet(item: $selectedMatch) { match in
+            NavigationStack {
+                Form {
+                    TextField("Seed \(match.left ?? 0) score", text: $leftScore).keyboardType(.numberPad)
+                    TextField("Seed \(match.right ?? 0) score", text: $rightScore).keyboardType(.numberPad)
+                    Text("Enter two different scores from 0 to 99. The winner advances.")
+                        .font(.footnote)
+                }
+                .navigationTitle("Record result")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { selectedMatch = nil } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            guard let left = Int(leftScore), let right = Int(rightScore), let tournament else { return }
+                            selectedMatch = nil
+                            Task { await saveBracket(tournament, score: (match.id, left, right)) }
+                        }
+                        .disabled(!validScores)
+                    }
+                }
+            }
+        }
+        .sheet(item: $editingTournament) { event in
+            CreateTournamentView(editing: event) { saved in
+                if let index = tournaments.firstIndex(where: { $0.id == saved.id }) { tournaments[index] = saved }
+            }
+        }
         .sheet(isPresented: $showCreate) {
             CreateTournamentView { created in
                 tournaments.append(created)
@@ -144,11 +205,82 @@ struct TournamentView: View {
     private func registrationManagement(for tournament: TournamentModel) -> some View {
         Menu("Manage registration") {
             Button("Open registration") { Task { await changeStatus(.open, for: tournament) } }
-                .disabled(tournament.status == TournamentStatus.open.rawValue)
+                .disabled(tournament.status == TournamentStatus.open.rawValue || !tournament.bracketEntrants.isEmpty)
             Button("Close registration") { Task { await changeStatus(.closed, for: tournament) } }
                 .disabled(!tournament.acceptsRegistration)
+            Button("Cancel tournament", role: .destructive) { confirmCancellation = true }
         }
-        .disabled(isUpdating || isLoading)
+        .disabled(isUpdating || isLoading || tournament.status == TournamentStatus.cancelled.rawValue)
+    }
+
+    private var validScores: Bool {
+        guard let left = Int(leftScore), let right = Int(rightScore) else { return false }
+        return (0...99).contains(left) && (0...99).contains(right) && left != right
+    }
+
+    @ViewBuilder
+    private func bracketSection(_ event: TournamentModel) -> some View {
+        let matches = event.matches
+        if !matches.isEmpty {
+            DisclosureGroup("Tournament bracket", isExpanded: $showBracket) {
+                if let winner = matches.last?.winner {
+                    Label("Winner: Seed \(winner)", systemImage: "trophy")
+                        .font(.headline)
+                }
+                if let uid, let seed = event.bracketEntrants.firstIndex(of: uid) {
+                    Text("Your seed: \(seed + 1)")
+                        .foregroundStyle(PT.textSecondary)
+                }
+                ForEach(matches) { match in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Round \(match.round)").font(.caption.weight(.semibold))
+                        Text(match.left.map { "Seed \($0)" } ?? (match.round == 1 ? "Bye" : "Pending"))
+                        Text(match.right.map { "Seed \($0)" } ?? (match.round == 1 ? "Bye" : "Pending"))
+                        if let score = match.scores, score.count == 2 {
+                            Text("Result: \(score[0])–\(score[1])").font(.subheadline.weight(.semibold))
+                        } else if staffTools && isAdmin && match.readyForScore && event.status == TournamentStatus.closed.rawValue {
+                            Button("Record score") {
+                                leftScore = ""
+                                rightScore = ""
+                                selectedMatch = match
+                            }
+                            .frame(minHeight: 44)
+                            .disabled(isUpdating)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(16)
+            .ptCard(radius: 16)
+        } else if staffTools && isAdmin && event.status == TournamentStatus.closed.rawValue {
+            Button("Publish single-elimination bracket", systemImage: "arrow.triangle.branch") {
+                Task { await saveBracket(event) }
+            }
+            .frame(minHeight: 44)
+            .disabled(isUpdating || event.registeredUserIds.count < 2)
+            if event.registeredUserIds.count < 2 {
+                Text("A bracket needs at least two registered entrants.").font(.footnote)
+            }
+        }
+        if !event.bracketNotes.isEmpty {
+            Text(event.bracketNotes).font(.subheadline).foregroundStyle(PT.textSecondary)
+        }
+    }
+
+    private func saveBracket(_ event: TournamentModel, score: (String, Int, Int)? = nil) async {
+        guard isAdmin, !isUpdating else { return }
+        isUpdating = true
+        errorMessage = nil
+        defer { isUpdating = false }
+        do {
+            let saved = try await ProfileAndTournamentService.shared.updateBracket(tournamentID: event.id, score: score)
+            if let index = tournaments.firstIndex(where: { $0.id == event.id }) { tournaments[index] = saved }
+            showBracket = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     private func changeStatus(_ status: TournamentStatus, for tournament: TournamentModel) async {
@@ -298,77 +430,14 @@ struct TournamentView: View {
                 Spacer()
             }
 
-            Rectangle().fill(PT.stroke).frame(height: 1)
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showBracket.toggle() }
-            } label: {
-                actionRow(
-                    "arrow.triangle.branch",
-                    "View bracket",
-                    "Tournament details",
-                    enabled: true,
-                    chevron: showBracket ? "chevron.up" : "chevron.down"
-                )
+            if tournament.bracketEntrants.isEmpty {
+                Button("Cancel registration", role: .destructive) { confirmWithdrawal = true }
+                    .frame(minHeight: 44)
+                    .disabled(isUpdating)
             }
-            .buttonStyle(.plain)
-
-            if showBracket {
-                Text(tournament.bracketNotes.isEmpty ? "Bracket details will appear here when published." : tournament.bracketNotes)
-                    .font(.caption)
-                    .foregroundStyle(PT.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-            }
-
-            Button {
-                Task { await updateRegistration(in: tournament, registered: false) }
-            } label: {
-                Text(isUpdating ? "Cancelling…" : "Cancel registration")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(PT.danger)
-            }
-            .disabled(isUpdating)
-            .padding(.bottom, 2)
         }
         .padding(16)
         .ptCard(radius: 24, stroke: PT.accent.opacity(0.55), lineWidth: 1.5)
-    }
-
-    private func actionRow(
-        _ icon: String,
-        _ title: String,
-        _ subtitle: String,
-        enabled: Bool,
-        chevron: String? = nil
-    ) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16))
-                .foregroundColor(.white.opacity(0.8))
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundColor(PT.textSecondary)
-            }
-            Spacer()
-            if let chevron {
-                Image(systemName: chevron)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(PT.textSecondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 56)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.05))
-        )
-        .opacity(enabled ? 1 : 0.4)
     }
 
     // MARK: How it works
@@ -423,7 +492,22 @@ private struct CreateTournamentView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
+    let editing: TournamentModel?
     let onCreate: (TournamentModel) -> Void
+
+    init(editing: TournamentModel? = nil, onCreate: @escaping (TournamentModel) -> Void) {
+        self.editing = editing
+        self.onCreate = onCreate
+        if let editing {
+            _title = State(initialValue: editing.title)
+            _game = State(initialValue: editing.gameTitle)
+            _mode = State(initialValue: editing.mode)
+            _schedule = State(initialValue: editing.scheduleText)
+            _prize = State(initialValue: editing.prizeOrXP)
+            _maxTeams = State(initialValue: editing.maxTeams)
+            _bracketNotes = State(initialValue: editing.bracketNotes)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -432,7 +516,10 @@ private struct CreateTournamentView: View {
                 TextField("Game", text: $game)
                 TextField("Mode", text: $mode)
                 TextField("Schedule and time zone", text: $schedule)
-                TextField("Prize", text: $prize)
+                TextField("In-app reward (optional)", text: $prize)
+                Text("Title, game, and schedule are required. Include the tournament’s time zone.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Stepper("Capacity: \(maxTeams)", value: $maxTeams, in: 2...160)
                 TextField("Bracket notes", text: $bracketNotes, axis: .vertical)
 
@@ -441,18 +528,24 @@ private struct CreateTournamentView: View {
                 }
             }
             .disabled(isSaving)
-            .navigationTitle("Create tournament")
+            .navigationTitle(editing == nil ? "Create tournament" : "Edit tournament")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "Creating…" : "Create") { Task { await save() } }
-                        .disabled(isSaving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(isSaving ? "Saving…" : (editing == nil ? "Create" : "Save")) { Task { await save() } }
+                        .disabled(isSaving || !canCreate)
                 }
             }
             .interactiveDismissDisabled(isSaving)
         }
+    }
+
+    private var canCreate: Bool {
+        (1...80).contains(title.trimmingCharacters(in: .whitespacesAndNewlines).count) &&
+        (1...60).contains(game.trimmingCharacters(in: .whitespacesAndNewlines).count) &&
+        (1...120).contains(schedule.trimmingCharacters(in: .whitespacesAndNewlines).count)
     }
 
     private func save() async {
@@ -461,16 +554,21 @@ private struct CreateTournamentView: View {
         errorMessage = nil
         defer { isSaving = false }
         do {
-            let created = try await ProfileAndTournamentService.shared.createTournament(
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                game: game.trimmingCharacters(in: .whitespacesAndNewlines),
-                mode: mode,
-                schedule: schedule,
-                prize: prize,
-                maxTeams: maxTeams,
-                bracketNotes: bracketNotes
-            )
-            onCreate(created)
+            let service = ProfileAndTournamentService.shared
+            let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanGame = game.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanSchedule = schedule.trimmingCharacters(in: .whitespacesAndNewlines)
+            let saved: TournamentModel
+            if let editing {
+                saved = try await service.editTournament(editing.id, title: cleanTitle, game: cleanGame, mode: mode,
+                                                         schedule: cleanSchedule, prize: prize,
+                                                         maxTeams: maxTeams, bracketNotes: bracketNotes)
+            } else {
+                saved = try await service.createTournament(title: cleanTitle, game: cleanGame, mode: mode,
+                                                           schedule: cleanSchedule, prize: prize,
+                                                           maxTeams: maxTeams, bracketNotes: bracketNotes)
+            }
+            onCreate(saved)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

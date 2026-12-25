@@ -1,7 +1,50 @@
-// Insert inside match /databases/{database}/documents alongside the existing tournament rules.
-    match /tournaments/{tournamentId} {
-      allow update: if request.auth != null
-        && request.auth.token.get('admin', false) == true
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.resource.data.status in ['Open', 'Closed'];
-    }
+// Insert inside match /databases/{database}/documents alongside player/host rules.
+// Review overlapping allows when deploying. Player registration rules must also
+// require an empty bracketEntrants list for roster changes.
+match /tournaments/{tournamentId} {
+  function tournamentAdmin() {
+    return request.auth != null && request.auth.token.get('admin', false) == true;
+  }
+
+  function changesStatus() {
+    let after = request.resource.data;
+    return after.diff(resource.data).affectedKeys().hasOnly(['status'])
+      && resource.data.get('status', 'Upcoming') != 'Cancelled'
+      && (after.status in ['Closed', 'Cancelled']
+        || (after.status == 'Open' && resource.data.get('bracketEntrants', []).size() == 0));
+  }
+
+  function managesBracket() {
+    let after = request.resource.data;
+    let beforeEntries = resource.data.get('bracketEntrants', []);
+    return resource.data.status == 'Closed'
+      && after.diff(resource.data).affectedKeys().hasOnly(['bracketEntrants', 'bracketScores'])
+      && after.bracketEntrants is list && after.bracketScores is map
+      && after.bracketScores.size() <= after.bracketEntrants.size() - 1
+      && ((beforeEntries.size() == 0 && after.bracketScores.size() == 0
+          && after.bracketEntrants.size() >= 2 && after.bracketEntrants.size() <= 160
+          && after.bracketEntrants.toSet() == resource.data.registeredUserIds.toSet()
+          && after.bracketEntrants.size() == after.bracketEntrants.toSet().size())
+        || (beforeEntries.size() >= 2 && after.bracketEntrants == beforeEntries));
+  }
+
+  function editsDetails() {
+    let after = request.resource.data;
+    return (tournamentAdmin() || (request.auth != null
+        && request.auth.token.get('tournamentHost', false) == true
+        && resource.data.get('createdBy', '') == request.auth.uid))
+      && resource.data.get('status', 'Upcoming') != 'Cancelled'
+      && resource.data.get('bracketEntrants', []).size() == 0
+      && after.diff(resource.data).affectedKeys().hasOnly([
+        'title', 'gameTitle', 'mode', 'scheduleText', 'prizeOrXP', 'maxTeams', 'bracketNotes'
+      ])
+      && after.title is string && after.title.size() > 0 && after.title.size() <= 80
+      && after.gameTitle is string && after.gameTitle.size() > 0 && after.gameTitle.size() <= 60
+      && after.scheduleText is string && after.scheduleText.size() > 0 && after.scheduleText.size() <= 120
+      && after.mode is string && after.prizeOrXP is string && after.bracketNotes is string
+      && after.maxTeams is int && after.maxTeams >= 2 && after.maxTeams <= 160
+      && after.maxTeams >= resource.data.get('registeredUserIds', []).size();
+  }
+
+  allow update: if editsDetails() || (tournamentAdmin() && (changesStatus() || managesBracket()));
+}
