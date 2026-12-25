@@ -1,45 +1,93 @@
+import Observation
 import SwiftUI
 
-// MARK: - Shared, equipped theme tokens
+// MARK: - App-wide theme
 
-/// These tokens resolve from the player's currently equipped cosmetic.
-/// Views using PTBackground, ptCard, or PTPrimaryButton update as soon as Firestore
-/// reports a different `equippedCosmetics.theme` value.
+/// The single source of truth for the app's colours.
+///
+/// `ThemeManager` uses the Observation framework, so any view that reads a `PT` colour
+/// while drawing its `body` is redrawn automatically when the theme changes. A screen
+/// therefore only needs to use `PT.bg`, `PT.card`, `PT.accent`... (as computed properties,
+/// not stored `let` constants) to follow the equipped reward theme.
+@Observable
+final class ThemeManager {
+    static let shared = ThemeManager()
+
+    /// The theme saved on the player's account.
+    private(set) var equipped: RewardTheme = RewardCatalog.defaultTheme
+    /// A theme the player is trying on in the Rewards shop. Never saved.
+    private(set) var preview: RewardTheme?
+
+    var current: RewardTheme { preview ?? equipped }
+    var isPreviewing: Bool { preview != nil }
+
+    private init() {}
+
+    func apply(equippedID: String) {
+        let theme = RewardCatalog.theme(for: equippedID)
+        guard theme != equipped else { return }
+        withAnimation(.easeInOut(duration: 0.35)) { equipped = theme }
+    }
+
+    func startPreview(_ theme: RewardTheme) {
+        withAnimation(.easeInOut(duration: 0.35)) { preview = theme }
+    }
+
+    func endPreview() {
+        guard preview != nil else { return }
+        withAnimation(.easeInOut(duration: 0.35)) { preview = nil }
+    }
+
+    /// Called when the signed-in account changes.
+    func reset() {
+        preview = nil
+        equipped = RewardCatalog.defaultTheme
+    }
+}
+
+// MARK: - Shared theme tokens
+
 enum PT {
-    static var bg: Color { DropStore.shared.theme.backgroundColor }
-    static var card: Color { DropStore.shared.theme.cardColor }
-    static var field: Color { DropStore.shared.theme.cardColor.opacity(0.82) }
+    static var theme: RewardTheme { ThemeManager.shared.current }
+
+    static var bg: Color { theme.backgroundColor }
+    static var card: Color { theme.cardColor }
+    static var field: Color { theme.cardColor.opacity(0.82) }
+    static var accent: Color { theme.accentColor }
+    /// The theme's highlight colour (mint in the default theme).
+    static var highlight: Color { theme.secondaryAccentColor }
+    static var purple: Color { theme.glowColor }
+    static var glow: Color { theme.glowColor }
+
     static let stroke = Color.white.opacity(0.08)
     static let textSecondary = Color(white: 0.62)
-    static var accent: Color { DropStore.shared.theme.accentColor }
     static let verified = Color(red: 0.36, green: 0.80, blue: 0.96)
     static let danger = Color(red: 0.96, green: 0.42, blue: 0.52)
-    static var purple: Color { DropStore.shared.theme.glowColor }
+    static let success = Color(red: 0.40, green: 0.90, blue: 0.75)
+    static let flame = Color(red: 0.98, green: 0.62, blue: 0.25)
+    static let gold = Color(red: 0.98, green: 0.78, blue: 0.35)
 }
 
 // MARK: - Dynamic app background
 
 struct PTBackground: View {
-    @ObservedObject private var store = DropStore.shared
-
     var body: some View {
         ZStack {
-            store.theme.backgroundColor
+            PT.bg
 
             LinearGradient(
-                colors: [store.theme.backgroundColor, store.theme.cardColor.opacity(0.35)],
+                colors: [PT.bg, PT.card.opacity(0.35)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
             RadialGradient(
-                colors: [store.theme.glowColor.opacity(0.24), .clear],
+                colors: [PT.glow.opacity(0.24), .clear],
                 center: .topLeading,
                 startRadius: 0,
                 endRadius: 480
             )
         }
-        .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
         .ignoresSafeArea()
     }
 }
@@ -47,7 +95,6 @@ struct PTBackground: View {
 // MARK: - Screen header
 
 struct PTHeader: View {
-    @ObservedObject private var store = DropStore.shared
     let caption: String
     let title: String
     var action: (label: String, icon: String, perform: () -> Void)? = nil
@@ -62,9 +109,10 @@ struct PTHeader: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(width: 38, height: 38)
-                            .background(Circle().fill(store.theme.cardColor))
+                            .background(Circle().fill(PT.card))
                             .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
                     }
+                    .accessibilityLabel("Back")
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -85,7 +133,7 @@ struct PTHeader: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.white)
                             .frame(width: 44, height: 44)
-                            .background(Circle().fill(store.theme.cardColor))
+                            .background(Circle().fill(PT.card))
                             .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
                             .contentShape(Rectangle())
                     }
@@ -99,14 +147,12 @@ struct PTHeader: View {
 
             Rectangle().fill(PT.stroke).frame(height: 1)
         }
-        .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
     }
 }
 
 // MARK: - Dynamic card style
 
 private struct PTCardModifier: ViewModifier {
-    @ObservedObject private var store = DropStore.shared
     let radius: CGFloat
     let stroke: Color
     let lineWidth: CGFloat
@@ -115,13 +161,12 @@ private struct PTCardModifier: ViewModifier {
         content
             .background(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(store.theme.cardColor)
+                    .fill(PT.card)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .stroke(stroke, lineWidth: lineWidth)
             )
-            .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
     }
 }
 
@@ -156,19 +201,18 @@ struct PTDiagonalLines: View {
 }
 
 struct PTBanner: View {
-    @ObservedObject private var store = DropStore.shared
     var showLines: Bool = true
 
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [store.theme.cardColor, store.theme.backgroundColor],
+                colors: [PT.card, PT.bg],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
 
             RadialGradient(
-                colors: [store.theme.glowColor.opacity(0.45), .clear],
+                colors: [PT.glow.opacity(0.45), .clear],
                 center: UnitPoint(x: 0.75, y: 0.15),
                 startRadius: 0,
                 endRadius: 150
@@ -176,14 +220,12 @@ struct PTBanner: View {
 
             if showLines { PTDiagonalLines() }
         }
-        .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
     }
 }
 
 // MARK: - Avatar
 
 struct PTAvatar: View {
-    @ObservedObject private var store = DropStore.shared
     var size: CGFloat = 88
     var showPlus: Bool = false
 
@@ -192,7 +234,7 @@ struct PTAvatar: View {
             Circle()
                 .fill(
                     LinearGradient(
-                        colors: [store.theme.cardColor, store.theme.backgroundColor],
+                        colors: [PT.card, PT.bg],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -210,12 +252,11 @@ struct PTAvatar: View {
                     .font(.system(size: 12, weight: .bold))
                     .foregroundColor(.white)
                     .frame(width: 28, height: 28)
-                    .background(Circle().fill(store.theme.accentColor))
-                    .overlay(Circle().stroke(store.theme.cardColor, lineWidth: 2))
+                    .background(Circle().fill(PT.accent))
+                    .overlay(Circle().stroke(PT.card, lineWidth: 2))
                     .offset(x: 2, y: 2)
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
     }
 }
 
@@ -241,7 +282,6 @@ struct PTIconTile: View {
 // MARK: - Primary button
 
 struct PTPrimaryButton: View {
-    @ObservedObject private var store = DropStore.shared
     let title: String
     let action: () -> Void
 
@@ -254,9 +294,8 @@ struct PTPrimaryButton: View {
                 .frame(height: 48)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(store.theme.accentColor)
+                        .fill(PT.accent)
                 )
         }
-        .animation(.easeInOut(duration: 0.35), value: store.equippedThemeID)
     }
 }

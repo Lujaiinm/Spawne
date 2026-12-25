@@ -6,10 +6,10 @@ struct DiscoverView: View {
 
     // MARK: App theme colors
 
-    let background = Color(red: 14/255, green: 14/255, blue: 20/255)
-    let cardColor = Color(red: 26/255, green: 28/255, blue: 40/255)
-    let violet = Color(red: 108/255, green: 43/255, blue: 217/255)
-    let mint = Color(red: 0, green: 245/255, blue: 212/255)
+    var background: Color { PT.bg }
+    var cardColor: Color { PT.card }
+    var violet: Color { PT.accent }
+    var mint: Color { PT.highlight }
 
     // MARK: UI states
 

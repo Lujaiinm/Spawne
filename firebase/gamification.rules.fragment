@@ -1,0 +1,269 @@
+// ============================================================================
+// Spawne - Feature 7 (Daily Drop & Streaks) and Feature 8 (Rewards)
+// Server-side checks, Sprint 4 (Noor Al Tooq, 202402786)
+//
+// HOW TO INSTALL (Firebase console > Firestore Database > Rules):
+// 1. Paste everything between the CUT lines inside the existing
+//      match /databases/{database}/documents { ... }
+//    block, next to the other fragments. Do not replace the group's rules.
+// 2. In the group's EXISTING `match /users/{...}` block, delete any line
+//      allow write ...   allow create ...   allow update ...
+//    Keep its `allow read` / `allow get` / `allow list` lines.
+//    Firestore joins `allow` lines with OR, so an old "owner can write" line
+//    would let the app skip every check below.
+// 3. If the rules contain `match /users/{uid}/{document=**}` with a write
+//    rule, limit it so it does not cover the dailyDrops subcollection.
+// 4. Publish, then create the 14 answer-key documents (see the seeding guide).
+//
+// What the server enforces:
+// - The day comes from the server clock (midnight Bahrain time), not the phone.
+// - One Daily Drop per player per day; answers can never be changed afterwards.
+// - The answer key cannot be read until the player's own answers are locked.
+// - Points, streaks, shields and stats change only by exactly the scored amount.
+// - Rewards cost exactly the price below; balances can never go negative.
+// - A theme can only be equipped if it is owned.
+// ============================================================================
+
+// ---------------------------------- CUT ------------------------------------
+
+function spawneSignedIn() {
+  return request.auth != null;
+}
+
+// Days since 1 Jan 1970 in Bahrain time (UTC+3). Matches GamificationRules.dropDay.
+function spawneToday() {
+  return int((request.time.toMillis() + 10800000) / 86400000);
+}
+
+// 14 answer-key documents; day N uses slot N % 14.
+function spawneSlot(day) {
+  return day % 14;
+}
+
+function spawneUserPath(uid) {
+  return /databases/$(database)/documents/users/$(uid);
+}
+
+function spawneDropPath(uid, day) {
+  return /databases/$(database)/documents/users/$(uid)/dailyDrops/$(string(day));
+}
+
+function spawneKeyPath(day) {
+  return /databases/$(database)/documents/dailyDropKeys/$(string(spawneSlot(day)));
+}
+
+// Fields on users/{uid} that only the checks below may change.
+function spawneProtectedKeys() {
+  return ['points', 'streakCount', 'bestStreakCount', 'lastDropDay', 'streakShields',
+          'dropsPlayed', 'perfectDrops', 'totalCorrect', 'claimedRewards',
+          'equippedCosmetics', 'lastStreakDate', 'dailyDropLastPlayedDate',
+          'dailyDropSelectedAnswer', 'dailyDropWasCorrect'];
+}
+
+// Prices are decided here, not in the app. Neon Fade is free and always owned.
+function spawneRewardPrices() {
+  return {
+    'solar_flare': 900,
+    'midnight_grid': 1200,
+    'pearl_diver': 2400,
+    'aqua_pulse': 3200,
+    'rose_surge': 4500
+  };
+}
+
+// 40 SP per correct answer, +30 for a perfect 3/3.
+function spawneBaseScore(correctCount) {
+  return correctCount * 40 + (correctCount == 3 ? 30 : 0);
+}
+
+// Percent: x1.0 on day 1, +0.2 per streak day, capped at x2.0 from day 6.
+function spawneMultiplier(streak) {
+  return 100 + 20 * (streak >= 6 ? 5 : streak - 1);
+}
+
+// A shield covers exactly one missed day.
+function spawneShieldApplies(previousDay, previousStreak, shields, day) {
+  return previousDay == day - 2 && shields > 0 && previousStreak > 0;
+}
+
+function spawneStreak(previousDay, previousStreak, shields, day) {
+  return (previousDay == day - 1 || spawneShieldApplies(previousDay, previousStreak, shields, day))
+    ? previousStreak + 1
+    : 1;
+}
+
+function spawneValidLetters(answers) {
+  return answers is list && answers.size() == 3
+    && answers[0] in ['A', 'B', 'C', 'D']
+    && answers[1] in ['A', 'B', 'C', 'D']
+    && answers[2] in ['A', 'B', 'C', 'D'];
+}
+
+// ---- Answer keys: readable only after your own answers are locked ----
+match /dailyDropKeys/{slot} {
+  function lockedFor(day) {
+    return slot == string(spawneSlot(day))
+      && exists(spawneDropPath(request.auth.uid, day));
+  }
+  allow get: if spawneSignedIn()
+    && (lockedFor(spawneToday()) || lockedFor(spawneToday() - 1));
+  allow list, create, update, delete: if false;
+}
+
+// ---- One document per player per day ----
+match /users/{uid}/dailyDrops/{dayId} {
+  function isOwner() {
+    return spawneSignedIn() && request.auth.uid == uid;
+  }
+
+  // Step 1: lock today's answers. Create-only, so it can never be replayed.
+  function validLock() {
+    let d = request.resource.data;
+    return d.keys().hasAll(['day', 'answers', 'createdAt', 'scored'])
+      && d.keys().hasOnly(['day', 'answers', 'createdAt', 'scored'])
+      && d.day is int
+      && d.day == spawneToday()
+      && dayId == string(d.day)
+      && spawneValidLetters(d.answers)
+      && d.createdAt == request.time
+      && d.scored == false;
+  }
+
+  // Step 2: score it once, in the same transaction as the user update.
+  function validScore() {
+    let before = resource.data;
+    let d = request.resource.data;
+    let user = get(spawneUserPath(uid)).data;
+    let userAfter = getAfter(spawneUserPath(uid)).data;
+    let key = get(spawneKeyPath(before.day)).data.answers;
+    let c0 = before.answers[0] == key[0];
+    let c1 = before.answers[1] == key[1];
+    let c2 = before.answers[2] == key[2];
+    let count = (c0 ? 1 : 0) + (c1 ? 1 : 0) + (c2 ? 1 : 0);
+    let previousDay = user.get('lastDropDay', -100);
+    let previousStreak = user.get('streakCount', 0);
+    let shields = user.get('streakShields', 0);
+    let streak = spawneStreak(previousDay, previousStreak, shields, before.day);
+    let shieldUsed = previousDay != before.day - 1
+      && spawneShieldApplies(previousDay, previousStreak, shields, before.day);
+    let multiplier = spawneMultiplier(streak);
+    return before.scored == false
+      && before.day >= spawneToday() - 1
+      && d.diff(before).affectedKeys().hasOnly(
+           ['scored', 'correct', 'correctCount', 'score', 'streak', 'multiplier', 'shieldUsed', 'scoredAt'])
+      && d.scored == true
+      && d.correct == [c0, c1, c2]
+      && d.correctCount == count
+      && d.streak == streak
+      && d.shieldUsed == shieldUsed
+      && d.multiplier == multiplier
+      && d.score * 100 == spawneBaseScore(count) * multiplier
+      && d.scoredAt == request.time
+      && userAfter.lastDropDay == before.day;
+  }
+
+  allow get, list: if isOwner();
+  allow create: if isOwner() && validLock();
+  allow update: if isOwner() && validScore();
+  allow delete: if false;
+}
+
+// ---- The player document ----
+match /users/{uid} {
+  function isOwner() {
+    return spawneSignedIn() && request.auth.uid == uid;
+  }
+
+  function changedKeys() {
+    return request.resource.data.diff(resource.data).affectedKeys();
+  }
+
+  function validStamp() {
+    return !('updatedAt' in changedKeys()) || request.resource.data.updatedAt == request.time;
+  }
+
+  // Daily Drop result: must match the day document scored in the same transaction.
+  function validDropScore() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let day = after.lastDropDay;
+    let dropBefore = get(spawneDropPath(uid, day)).data;
+    let drop = getAfter(spawneDropPath(uid, day)).data;
+    let shields = before.get('streakShields', 0);
+    let nextShields = shields - (drop.shieldUsed ? 1 : 0) + (drop.streak % 7 == 0 ? 1 : 0);
+    let best = before.get('bestStreakCount', 0);
+    return changedKeys().hasOnly(['points', 'streakCount', 'bestStreakCount', 'lastDropDay',
+                                  'streakShields', 'dropsPlayed', 'perfectDrops', 'totalCorrect',
+                                  'updatedAt'])
+      && day is int
+      && day > before.get('lastDropDay', -100)
+      && dropBefore.scored == false
+      && drop.scored == true
+      && after.points == before.get('points', 0) + drop.score
+      && after.streakCount == drop.streak
+      && after.bestStreakCount == (drop.streak > best ? drop.streak : best)
+      && after.streakShields == (nextShields > 2 ? 2 : nextShields)
+      && after.dropsPlayed == before.get('dropsPlayed', 0) + 1
+      && after.perfectDrops == before.get('perfectDrops', 0) + (drop.correctCount == 3 ? 1 : 0)
+      && after.totalCorrect == before.get('totalCorrect', 0) + drop.correctCount
+      && validStamp();
+  }
+
+  // Theme purchase: append exactly one new theme and pay exactly its price.
+  function validThemePurchase() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let owned = before.get('claimedRewards', []);
+    let next = after.claimedRewards;
+    let id = next[next.size() - 1];
+    let prices = spawneRewardPrices();
+    let balance = before.get('points', 0);
+    return changedKeys().hasOnly(['points', 'claimedRewards', 'updatedAt'])
+      && next is list
+      && next.size() == owned.size() + 1
+      && id in prices
+      && !(id in owned)
+      && next.toSet() == owned.toSet().union([id].toSet())
+      && balance >= prices[id]
+      && after.points == balance - prices[id]
+      && validStamp();
+  }
+
+  // Streak Shield: 300 SP each, at most 2 held.
+  function validShieldPurchase() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let shields = before.get('streakShields', 0);
+    let balance = before.get('points', 0);
+    return changedKeys().hasOnly(['points', 'streakShields', 'updatedAt'])
+      && shields < 2
+      && after.streakShields == shields + 1
+      && balance >= 300
+      && after.points == balance - 300
+      && validStamp();
+  }
+
+  // Equip: only themes the player owns (Neon Fade is free).
+  function validEquip() {
+    let after = request.resource.data;
+    let theme = after.equippedCosmetics.theme;
+    return changedKeys().hasOnly(['equippedCosmetics', 'updatedAt'])
+      && after.equippedCosmetics is map
+      && after.equippedCosmetics.keys().hasOnly(['theme'])
+      && (theme == 'neon_fade' || theme in resource.data.get('claimedRewards', []))
+      && validStamp();
+  }
+
+  // Other features (profile, status, Guardian...) can still write their own fields.
+  allow create: if isOwner()
+    && !request.resource.data.keys().hasAny(spawneProtectedKeys());
+  allow update: if isOwner()
+    && (!changedKeys().hasAny(spawneProtectedKeys())
+        || validDropScore()
+        || validThemePurchase()
+        || validShieldPurchase()
+        || validEquip());
+  allow delete: if false;
+}
+
+// ---------------------------------- CUT ------------------------------------

@@ -19,23 +19,12 @@ struct CreatePostView: View {
 
     @State private var isLoadingMedia = false
 
-    private let backgroundColor = Color(
-        red: 14 / 255,
-        green: 14 / 255,
-        blue: 20 / 255
-    )
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var backgroundColor: Color { PT.bg }
 
-    private let purpleColor = Color(
-        red: 108 / 255,
-        green: 43 / 255,
-        blue: 217 / 255
-    )
+    private var purpleColor: Color { PT.accent }
 
-    private let mintColor = Color(
-        red: 0,
-        green: 245 / 255,
-        blue: 212 / 255
-    )
+    private var mintColor: Color { PT.highlight }
 
     var body: some View {
         ZStack {
