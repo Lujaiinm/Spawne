@@ -16,10 +16,15 @@ final class ProfileAndTournamentService {
 
     func saveProfile(_ profile: UserProfileModel, avatarURL: String?, bannerURL: String?) async throws {
         let uid = try await AuthService.shared.signInIfNeeded()
+        let name = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let gamertag = profile.gamertag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(name.count), gamertag.count <= 32, profile.bio.count <= 120 else {
+            throw ProfileInputError.invalidLengths
+        }
         var fields: [String: Any] = [
-            "displayName": profile.displayName,
-            "username": profile.displayName,
-            "gamertag": profile.gamertag,
+            "displayName": name,
+            "username": gamertag,
+            "gamertag": gamertag,
             "bio": profile.bio,
             "location": profile.location,
             "isPrivate": profile.isPrivate,
@@ -29,18 +34,24 @@ final class ProfileAndTournamentService {
         if let avatarURL { fields["avatarURL"] = avatarURL }
         if let bannerURL { fields["bannerURL"] = bannerURL }
         let user = db.collection("users").document(uid)
-        if !profile.isPrivate {
-            try await user.setData(fields, merge: true)
-            return
-        }
-
         let card = db.collection("spawnePlayersPublic").document(uid)
+        let isPrivate = profile.isPrivate
         _ = try await db.runTransaction { [fields] transaction, errorPointer in
             do {
-                let activity = try transaction.getDocument(card).data()?["activity"] as? String
+                let shared = try transaction.getDocument(card).data()
                 transaction.setData(fields, forDocument: user, merge: true)
-                if activity.flatMap(PlayerActivityStatus.init(rawValue:)) != nil {
-                    transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
+                if let shared {
+                    if isPrivate {
+                        let activity = shared["activity"] as? String
+                        if activity.flatMap(PlayerActivityStatus.init(rawValue:)) != nil {
+                            transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
+                        }
+                    } else {
+                        let identity = PlayerIdentity(uid: uid, fields: fields)
+                        if shared["name"] as? String != identity.name || shared["handle"] as? String != identity.handle {
+                            transaction.updateData(["name": identity.name, "handle": identity.handle], forDocument: card)
+                        }
+                    }
                 }
                 return nil
             } catch {
@@ -105,6 +116,11 @@ final class ProfileAndTournamentService {
         bracketNotes: String
     ) async throws -> TournamentModel {
         let uid = try await AuthService.shared.signInIfNeeded()
+        guard try await AuthService.shared.tournamentAccess().canHost else { throw TournamentError.hostRequired }
+        guard (1...80).contains(title.count), (1...60).contains(game.count),
+              (1...120).contains(schedule.count), (2...160).contains(maxTeams) else {
+            throw TournamentError.invalidTitle
+        }
         let document = db.collection("tournaments").document()
         let data: [String: Any] = [
             "title": title,
@@ -125,11 +141,98 @@ final class ProfileAndTournamentService {
         return tournament
     }
 
+    func editTournament(_ id: String, title: String, game: String, mode: String, schedule: String,
+                        prize: String, maxTeams: Int, bracketNotes: String) async throws -> TournamentModel {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let access = try await AuthService.shared.tournamentAccess()
+        guard access.canHost || access.isAdmin else { throw TournamentError.hostRequired }
+        guard (1...80).contains(title.count), (1...60).contains(game.count),
+              (1...120).contains(schedule.count), (2...160).contains(maxTeams) else {
+            throw TournamentError.invalidTitle
+        }
+        let document = db.collection("tournaments").document(id)
+        let fields: [String: Any] = [
+            "title": title, "gameTitle": game, "mode": mode, "scheduleText": schedule,
+            "prizeOrXP": prize, "maxTeams": maxTeams, "bracketNotes": bracketNotes
+        ]
+        let result = try await db.runTransaction { transaction, errorPointer in
+            do {
+                guard let data = try transaction.getDocument(document).data(),
+                      let event = TournamentModel(id: id, data: data) else { throw TournamentError.missing }
+                guard access.isAdmin || event.createdBy == uid else { throw TournamentError.hostRequired }
+                guard event.status != TournamentStatus.cancelled.rawValue, event.bracketEntrants.isEmpty else {
+                    throw TournamentError.bracketLocked
+                }
+                guard maxTeams >= event.registeredUserIds.count else { throw TournamentError.capacityBelowEntries }
+                transaction.updateData(fields, forDocument: document)
+                return TournamentModel(id: id, data: data.merging(fields) { _, new in new })
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+        guard let saved = result as? TournamentModel else { throw TournamentError.missing }
+        return saved
+    }
+
     func setTournamentStatus(_ status: TournamentStatus, tournamentID: String) async throws {
         guard try await AuthService.shared.tournamentAccess().isAdmin else {
             throw TournamentError.adminRequired
         }
-        try await db.collection("tournaments").document(tournamentID).updateData(["status": status.rawValue])
+        let document = db.collection("tournaments").document(tournamentID)
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                guard let data = try transaction.getDocument(document).data(),
+                      let event = TournamentModel(id: tournamentID, data: data) else {
+                    throw TournamentError.missing
+                }
+                guard event.status != TournamentStatus.cancelled.rawValue,
+                      status != .open || event.bracketEntrants.isEmpty else { throw TournamentError.bracketLocked }
+                transaction.updateData(["status": status.rawValue], forDocument: document)
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+    }
+
+    func updateBracket(tournamentID: String, score: (matchID: String, left: Int, right: Int)? = nil) async throws -> TournamentModel {
+        guard try await AuthService.shared.tournamentAccess().isAdmin else { throw TournamentError.adminRequired }
+        let document = db.collection("tournaments").document(tournamentID)
+        let result = try await db.runTransaction { transaction, errorPointer in
+            do {
+                guard let data = try transaction.getDocument(document).data(),
+                      var event = TournamentModel(id: tournamentID, data: data) else { throw TournamentError.missing }
+                guard event.status.lowercased() == "closed" else { throw TournamentError.closeFirst }
+                if let score {
+                    guard (0...99).contains(score.left), (0...99).contains(score.right),
+                          score.left != score.right,
+                          event.matches.contains(where: { $0.id == score.matchID && $0.readyForScore }) else {
+                        throw TournamentError.invalidScore
+                    }
+                    event.bracketScores[score.matchID] = [score.left, score.right]
+                } else {
+                    var seen = Set<String>()
+                    let entries = event.registeredUserIds.filter { seen.insert($0).inserted }
+                    guard event.bracketEntrants.isEmpty, (2...160).contains(entries.count) else {
+                        throw TournamentError.invalidBracket
+                    }
+                    event.bracketEntrants = entries
+                    event.bracketScores = [:]
+                }
+                transaction.updateData([
+                    "bracketEntrants": event.bracketEntrants,
+                    "bracketScores": event.bracketScores
+                ], forDocument: document)
+                return event
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+        guard let event = result as? TournamentModel else { throw TournamentError.invalidBracket }
+        return event
     }
 
     func setRegistration(tournamentID: String, registered: Bool) async throws -> [String] {
@@ -143,6 +246,8 @@ final class ProfileAndTournamentService {
                 var ids = data["registeredUserIds"] as? [String] ?? []
                 let alreadyRegistered = ids.contains(uid)
                 guard registered != alreadyRegistered else { return ids }
+                guard (data["bracketEntrants"] as? [String] ?? []).isEmpty else { throw TournamentError.bracketLocked }
+                guard (data["status"] as? String)?.lowercased() != "cancelled" else { throw TournamentError.closed }
 
                 if registered {
                     let status = (data["status"] as? String ?? "Upcoming").lowercased()
@@ -167,16 +272,30 @@ final class ProfileAndTournamentService {
 }
 
 nonisolated private enum TournamentError: LocalizedError {
-    case invalidTitle, missing, closed, full, invalidRegistration, adminRequired
+    case invalidTitle, missing, closed, full, invalidRegistration, adminRequired, hostRequired
+    case closeFirst, invalidScore, invalidBracket, bracketLocked, capacityBelowEntries
 
     var errorDescription: String? {
         switch self {
         case .adminRequired: "An admin account is required to change registration."
-        case .invalidTitle: "Enter a tournament title."
+        case .hostRequired: "A Game Host account is required to create a tournament."
+        case .invalidTitle: "Enter a title, game, and schedule within the displayed limits."
+        case .closeFirst: "Close registration before publishing or scoring the bracket."
+        case .invalidScore: "Enter two different scores from 0 to 99 for a match that is ready."
+        case .invalidBracket: "A new bracket needs between 2 and 160 registered entrants."
+        case .bracketLocked: "This action is unavailable after cancellation or bracket publication."
+        case .capacityBelowEntries: "Capacity cannot be lower than the number of registered entrants."
         case .missing: "This tournament has been removed."
         case .closed: "Registration has closed."
         case .full: "This tournament is full."
         case .invalidRegistration: "Could not confirm the registration."
         }
+    }
+}
+
+private enum ProfileInputError: LocalizedError {
+    case invalidLengths
+    var errorDescription: String? {
+        "Enter a display name of 1–60 characters, a gamertag up to 32 characters, and a bio up to 120 characters."
     }
 }

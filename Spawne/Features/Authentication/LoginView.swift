@@ -23,11 +23,11 @@ struct LoginView: View {
     @State private var mode: Mode
     @State private var email: String
     @State private var password = ""
+    @State private var registrationUsername = ""
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
     private let embedded: Bool
-    private let accent = Color(red: 0.75, green: 0.63, blue: 1)
 
     init(mode: Mode = .signIn, email: String = "", embedded: Bool = false) {
         _mode = State(initialValue: mode)
@@ -39,13 +39,7 @@ struct LoginView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("spawne")
-                        .font(.system(size: 58, weight: .black, design: .rounded))
-                        .tracking(-3)
-                        .foregroundStyle(
-                            LinearGradient(colors: [.white, accent], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        )
-                        .accessibilityLabel("Spawne")
+                    SpawneMark(size: 56)
 
                     Text(mode.title)
                         .font(.title2.bold())
@@ -58,13 +52,26 @@ struct LoginView: View {
                 }
 
                 VStack(spacing: 12) {
-                    TextField("Email address", text: $email)
-                        .textContentType(.emailAddress)
-                        .keyboardType(.emailAddress)
+                    TextField(mode == .signIn ? "Email or username" : "Email address", text: $email)
+                        .textContentType(mode == .signIn ? .username : .emailAddress)
+                        .keyboardType(mode == .signIn ? .default : .emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(14)
                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+
+                    if mode == .createAccount {
+                        TextField("Username (optional)", text: $registrationUsername)
+                            .textContentType(.username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(14)
+                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                        Text("Your email lets you reset your password. You can choose or change a sign-in username later.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
                     if mode != .resetPassword {
                         SecureField("Password", text: $password)
@@ -103,12 +110,9 @@ struct LoginView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background {
-            RadialGradient(
-                colors: [Color(red: 0.24, green: 0.13, blue: 0.43), Color(red: 0.06, green: 0.05, blue: 0.10)],
-                center: .topLeading, startRadius: 0, endRadius: 460
-            ).ignoresSafeArea()
-        }
+        .background { SpawneAuthBackground() }
+        .toolbar(.visible, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .foregroundStyle(.white)
         .interactiveDismissDisabled(busy)
     }
@@ -145,12 +149,22 @@ struct LoginView: View {
     private func submit() async {
         let email = cleanEmail
         let password = password
+        let providedUsername = registrationUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .createAccount, !providedUsername.isEmpty, UsernameService.normalized(providedUsername) == nil {
+            errorMessage = "Use 3–24 letters, numbers, or underscores for your username."
+            return
+        }
         await run {
             switch mode {
             case .signIn:
-                try await AuthService.shared.signIn(email: email, password: password)
+                if email.contains("@"), !email.hasPrefix("@") {
+                    try await AuthService.shared.signIn(email: email, password: password)
+                } else {
+                    try await UsernameService.signIn(username: email, password: password)
+                }
             case .createAccount:
-                try await AuthService.shared.createAccount(email: email, password: password)
+                try await AuthService.shared.createAccount(email: email, password: password,
+                                                         username: UsernameService.normalized(providedUsername))
             case .resetPassword:
                 try await AuthService.shared.resetPassword(email: email)
                 successMessage = "If an account uses this email, check your inbox for a reset link."
@@ -172,7 +186,7 @@ struct LoginView: View {
         } catch {
             let code = AuthErrorCode(rawValue: (error as NSError).code)
             if mode == .signIn, [.wrongPassword, .userNotFound, .invalidCredential].contains(code) {
-                errorMessage = "That email and password didn’t match. Try again or reset your password."
+                errorMessage = "Those sign-in details didn’t match. Try again or reset your password."
             } else if mode == .linkGuest, [.emailAlreadyInUse, .credentialAlreadyInUse].contains(code) {
                 errorMessage = "That email already belongs to another account. Use a different email to keep this profile."
             } else {

@@ -7,6 +7,8 @@ final class AuthService {
 
     private init() {}
 
+    private(set) var registrationUsername: String?
+
     var currentUserId: String? {
         Auth.auth().currentUser?.uid
     }
@@ -27,8 +29,19 @@ final class AuthService {
         _ = try await Auth.auth().signIn(withEmail: email, password: password)
     }
 
-    func createAccount(email: String, password: String) async throws {
-        _ = try await Auth.auth().createUser(withEmail: email, password: password)
+    func createAccount(email: String, password: String, username: String? = nil) async throws {
+        registrationUsername = username
+        do {
+            _ = try await Auth.auth().createUser(withEmail: email, password: password)
+        } catch {
+            registrationUsername = nil
+            throw error
+        }
+    }
+
+    func takeRegistrationUsername() -> String? {
+        defer { registrationUsername = nil }
+        return registrationUsername
     }
 
     func addGuestLogin(email: String, password: String) async throws {
@@ -45,6 +58,14 @@ final class AuthService {
         } catch where AuthErrorCode(rawValue: (error as NSError).code) == .userNotFound {
             // Use the same result for existing and unknown addresses.
         }
+    }
+
+    func requestEmailChange(to newEmail: String, password: String) async throws {
+        guard let user = Auth.auth().currentUser, let email = user.email else { throw AccountError.signInRequired }
+        let credential = EmailAuthProvider.credential(withEmail: email, password: password)
+        _ = try await user.reauthenticate(with: credential)
+        guard currentUserId == user.uid else { throw AccountError.signInRequired }
+        try await user.sendEmailVerification(beforeUpdatingEmail: newEmail)
     }
 
     func signOut() throws {

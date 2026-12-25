@@ -16,6 +16,10 @@ struct AccountSettingsView: View {
                     if let email = AuthService.shared.currentEmail {
                         LabeledContent("Email", value: email)
                     }
+                    NavigationLink("Sign-in username") { UsernameSettingsView() }
+                    if AuthService.shared.currentEmail != nil {
+                        NavigationLink("Change email") { ChangeEmailView() }
+                    }
                     NavigationLink("Reset password") {
                         LoginView(mode: .resetPassword, email: AuthService.shared.currentEmail ?? "", embedded: true)
                             .navigationBarTitleDisplayMode(.inline)
@@ -57,6 +61,55 @@ struct AccountSettingsView: View {
             if isGuest {
                 Text("Add an email and password so you can sign back in to this profile. Then return here to sign out.")
             }
+        }
+    }
+}
+
+
+private struct ChangeEmailView: View {
+    @State private var email = ""
+    @State private var password = ""
+    @State private var isSending = false
+    @State private var sent = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("New email address", text: $email)
+                    .textContentType(.emailAddress)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("Current password", text: $password)
+                    .textContentType(.password)
+                Button(isSending ? "Sending…" : "Send verification link") {
+                    Task { await send() }
+                }
+                .disabled(isSending || sent || !email.contains("@") || password.isEmpty)
+            } footer: {
+                Text("Open the link sent to your new address to complete the change.")
+            }
+            if sent { Label("Verification link sent", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            if let errorMessage { Text(errorMessage).foregroundStyle(.pink) }
+        }
+        .disabled(isSending)
+        .navigationTitle("Change email")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func send() async {
+        isSending = true
+        errorMessage = nil
+        defer { isSending = false }
+        do {
+            try await AuthService.shared.requestEmailChange(
+                to: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password
+            )
+            password = ""
+            sent = true
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -657,6 +657,10 @@ struct EditProfileView: View {
                         VStack(spacing: 18) {
                             PTField(label: "Display name", text: $draft.displayName)
                             PTField(label: "Gamertag", text: $draft.gamertag)
+                            Text("Display name up to 60 characters. Gamertag up to 32. Manage your sign-in username in Account.")
+                                .font(.footnote)
+                                .foregroundStyle(PT.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             bioField
                             PTField(label: "Location", text: $draft.location)
                             privateRow
@@ -813,8 +817,13 @@ struct EditProfileView: View {
     private func save() async {
         guard !isSaving, !isLoadingAvatar, avatarError == nil else { return }
         let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            saveError = "Enter a display name."
+        let gamertag = draft.gamertag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(name.count) else {
+            saveError = "Use 1–60 characters for your display name."
+            return
+        }
+        guard gamertag.count <= 32, draft.bio.count <= 120 else {
+            saveError = "Use up to 32 characters for your gamertag and 120 for your bio."
             return
         }
 
@@ -829,6 +838,7 @@ struct EditProfileView: View {
                 uploadedBannerURL = try await upload(bannerItem)
             }
             draft.displayName = name
+            draft.gamertag = gamertag
             try await ProfileAndTournamentService.shared.saveProfile(
                 draft, avatarURL: uploadedAvatarURL, bannerURL: uploadedBannerURL
             )
@@ -897,14 +907,14 @@ struct EditProfileView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
 
-                Text("Profile visibility preference")
+                Text("Stops sharing activity status and blocks new card sharing.")
                     .font(.system(size: 10))
                     .foregroundColor(PT.textSecondary)
             }
 
             Spacer()
 
-            Toggle("", isOn: $draft.isPrivate)
+            Toggle("Private profile", isOn: $draft.isPrivate)
                 .labelsHidden()
                 .tint(PT.accent)
         }
