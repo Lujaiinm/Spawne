@@ -9,14 +9,12 @@ enum SocialListFilter: String, CaseIterable {
 struct FriendsListView: View {
     @Environment(\.dismiss) private var dismiss
     private let onJoin: ((String) -> Void)?
-    private let onMessage: ((String) -> Void)?
     private let showsBackButton: Bool
 
     init(onJoin: ((String) -> Void)? = nil,
-         onMessage: ((String) -> Void)? = nil,
+         onMessage _: ((String) -> Void)? = nil,
          showsBackButton: Bool = false, initialFilter: SocialListFilter = .friends) {
         self.onJoin = onJoin
-        self.onMessage = onMessage
         self.showsBackButton = showsBackButton
         _filter = State(initialValue: initialFilter)
     }
@@ -24,6 +22,7 @@ struct FriendsListView: View {
     @Environment(\.dynamicTypeSize) private var actionSize
     private typealias Player = FriendPlayer
     @StateObject private var social = FriendsService()
+    @State private var chatFriend: Player?
     @State private var search = ""
     @State private var filter: SocialListFilter = .friends
     @StateObject private var follow = FollowService()
@@ -143,6 +142,9 @@ struct FriendsListView: View {
         }
         .onAppear { social.start(); follow.start() }
         .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
+        .fullScreenCover(item: $chatFriend) { friend in
+            FriendConversation(friend: friend)
+        }
         .onChange(of: follow.actionError) { _, message in
             if let message { feedback = message; follow.actionError = nil }
         }
@@ -312,19 +314,14 @@ struct FriendsListView: View {
     @ViewBuilder private func friendAction(_ player: Player) -> some View {
         switch social.connections[player.id] {
         case .friend:
-            if let onMessage {
-                Button {
-                    let handle = player.handle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onMessage(handle.isEmpty ? player.name : handle)
-                } label: {
-                    rowAction("Message", icon: "bubble.left")
-                }
-                .accessibilityLabel("Message \(player.name)")
+            Button { chatFriend = player } label: {
+                rowAction("Message", icon: "bubble.left")
             }
+            .accessibilityLabel("Message \(player.name)")
             if player.isPlaying, let onJoin {
                 Button { onJoin(player.handle) } label: {
-                    if onMessage == nil || actionSize.isAccessibilitySize {
-                        rowAction("Play hub", icon: "gamecontroller", primary: onMessage == nil)
+                    if actionSize.isAccessibilitySize {
+                        rowAction("Play hub", icon: "gamecontroller", primary: false)
                     } else {
                         Image(systemName: "gamecontroller")
                             .font(.headline)
@@ -366,5 +363,60 @@ struct FriendsListView: View {
             .foregroundStyle(primary ? background : accent)
             .background(primary ? accent : accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
+    }
+}
+
+private struct FriendConversation: View {
+    let friend: FriendPlayer
+    @Environment(\.dismiss) private var dismiss
+    @State private var conversation: ChatThread?
+    @State private var userID: String?
+    @State private var failure: String?
+    @State private var attempt = 0
+
+    var body: some View {
+        if let conversation, let userID {
+            ChatRoomView(chat: conversation, userId: userID)
+        } else {
+            VStack(spacing: 16) {
+                if let failure {
+                    Text("Couldn’t open chat with \(friend.name)").font(.headline)
+                    Text(failure).foregroundStyle(.secondary)
+                    Button("Try again") { attempt += 1 }
+                } else {
+                    ProgressView("Opening chat with \(friend.name)…")
+                }
+                Button("Back to friends") { dismiss() }
+            }
+            .multilineTextAlignment(.center)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.ignoresSafeArea())
+            .preferredColorScheme(.dark)
+            .task(id: attempt) { await openChat() }
+        }
+    }
+
+    @MainActor
+    private func openChat() async {
+        failure = nil
+        do {
+            guard let uid = AuthService.shared.currentUserId else {
+                failure = "Sign in to message your friends."
+                return
+            }
+            try Task.checkCancellation()
+            let member = ChatMember(id: friend.id, name: friend.name, handle: friend.handle)
+            let thread = try await ChatService.shared.startChat(userId: uid, players: [member], groupName: nil)
+            try Task.checkCancellation()
+            guard AuthService.shared.currentUserId == uid else {
+                dismiss()
+                return
+            }
+            userID = uid
+            conversation = thread
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
+        }
     }
 }

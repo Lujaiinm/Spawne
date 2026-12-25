@@ -438,7 +438,8 @@ struct PlayHubView: View {
                     let role = memberID == lobby.ownerUID ? "Party leader · " : ""
                     line(memberID == uid ? "You" : member.name,
                          role + (member.isReady ? "Ready" : "In lobby"),
-                         icon: "person.crop.circle", trailing: "", color: accent)
+                         icon: member.isReady ? "checkmark.circle.fill" : "person.crop.circle",
+                         trailing: "", color: member.isReady ? readyGreen : accent)
                 }
             }
 
@@ -471,31 +472,30 @@ struct PlayHubView: View {
 
     private func lobbyControls(_ lobby: PartyLobby, ready: Bool) -> some View {
         let muted = mutedRoomID == lobby.id
-        return HStack(spacing: 12) {
-            HStack(spacing: 4) {
-                Button {
-                    mutedRoomID = muted ? nil : lobby.id
-                } label: {
-                    lobbyAction(muted ? "Muted" : "Mute", icon: muted ? "mic.slash.fill" : "mic.fill",
-                                active: muted, tint: .pink)
-                }
-                .accessibilityLabel(muted ? "Clear mute status" : "Set mute status")
-                .accessibilityHint("Changes your local status only.")
-
-                Divider().frame(height: 22)
-
-                Button {
-                    guard let id = lobby.id else { return }
-                    perform { try await service.setReady(lobbyID: id, isReady: !ready) }
-                } label: {
-                    lobbyAction(ready ? "Ready" : "Ready up", icon: ready ? "checkmark.circle.fill" : "checkmark.circle",
-                                active: ready, tint: accent)
-                }
-                .accessibilityLabel(ready ? "Cancel ready" : "Ready up")
+        let tile = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(spacing: 10) {
+            Button {
+                mutedRoomID = muted ? nil : lobby.id
+            } label: {
+                Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+                    .font(.title3)
+                    .foregroundStyle(muted ? Color.pink : Color.white)
+                    .frame(width: 54, height: 54)
+                    .background(muted ? Color.pink.opacity(0.16) : card, in: tile)
+                    .overlay { tile.strokeBorder(.white.opacity(0.10)) }
             }
-            .padding(4)
-            .background(card, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.10)) }
+            .accessibilityLabel(muted ? "Clear mute status" : "Set mute status")
+            .accessibilityHint("Changes your local status only.")
+
+            Button {
+                guard let id = lobby.id else { return }
+                perform { try await service.setReady(lobbyID: id, isReady: !ready) }
+            } label: {
+                readyLabel(ready)
+            }
+            .accessibilityLabel(ready ? "Cancel ready" : "Ready up")
+            .accessibilityValue(ready ? "Ready" : "In lobby")
+            .accessibilityHint(ready ? "Tap to cancel your ready status." : "Let your team know you’re ready.")
 
             Button(role: .destructive) {
                 guard let id = lobby.id else { return }
@@ -508,25 +508,55 @@ struct PlayHubView: View {
                 Image(systemName: "phone.down.fill")
                     .font(.title3)
                     .foregroundStyle(.white)
-                    .frame(width: 64, height: 54)
+                    .frame(width: 54, height: 54)
                     .background(Color(red: 0.83, green: 0.18, blue: 0.23),
-                                in: RoundedRectangle(cornerRadius: 14))
+                                in: tile)
             }
             .accessibilityLabel("Leave lobby")
         }
         .buttonStyle(.plain)
     }
 
-    private func lobbyAction(_ title: String, icon: String, active: Bool, tint: Color) -> some View {
-        ViewThatFits(in: .horizontal) {
-            Label(title, systemImage: icon).fixedSize()
-            Image(systemName: icon)
+    private let readyGreen = Color(red: 0.34, green: 1, blue: 0.60)
+
+    private func readyLabel(_ ready: Bool) -> some View {
+        let tile = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let ink = Color(red: 0.025, green: 0.12, blue: 0.08)
+        return HStack(spacing: 7) {
+            Image(systemName: ready ? "checkmark.circle.fill" : "bolt.fill")
+                .font(.title3.bold())
+            Text(ready ? "READY" : "READY UP")
+                .font(.system(.headline, design: .rounded, weight: .heavy))
+                .tracking(0.8)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .font(.subheadline.weight(.semibold))
-        .foregroundStyle(active ? tint : Color.white)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
-        .background(active ? tint.opacity(0.17) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-        .contentShape(Rectangle())
+        .foregroundStyle(ready ? readyGreen : ink)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .background {
+            if ready {
+                tile.fill(readyGreen.opacity(0.14))
+            } else {
+                LinearGradient(colors: [readyGreen, Color(red: 0.12, green: 0.88, blue: 0.53)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay(alignment: .trailing) {
+                        HStack(spacing: 4) {
+                            Rectangle().frame(width: 5)
+                            Rectangle().frame(width: 10)
+                        }
+                        .foregroundStyle(ink.opacity(0.10))
+                        .rotationEffect(.degrees(20))
+                        .padding(.trailing, 5)
+                        .accessibilityHidden(true)
+                    }
+                    .clipShape(tile)
+            }
+        }
+        .overlay { tile.strokeBorder(ready ? readyGreen : Color.white.opacity(0.32), lineWidth: 1) }
+        .shadow(color: ready ? .clear : readyGreen.opacity(0.18), radius: 9, y: 4)
+        .contentShape(tile)
     }
 
     private var createLobbyForm: some View {
