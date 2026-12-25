@@ -17,14 +17,11 @@ final class ProfileAndTournamentService {
     func saveProfile(_ profile: UserProfileModel, avatarURL: String?, bannerURL: String?) async throws {
         let uid = try await AuthService.shared.signInIfNeeded()
         let name = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let gamertag = profile.gamertag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...60).contains(name.count), gamertag.count <= 32, profile.bio.count <= 120 else {
+        guard (1...60).contains(name.count), profile.bio.count <= 120 else {
             throw ProfileInputError.invalidLengths
         }
         var fields: [String: Any] = [
             "displayName": name,
-            "username": gamertag,
-            "gamertag": gamertag,
             "bio": profile.bio,
             "location": profile.location,
             "isPrivate": profile.isPrivate,
@@ -47,9 +44,8 @@ final class ProfileAndTournamentService {
                             transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
                         }
                     } else {
-                        let identity = PlayerIdentity(uid: uid, fields: fields)
-                        if shared["name"] as? String != identity.name || shared["handle"] as? String != identity.handle {
-                            transaction.updateData(["name": identity.name, "handle": identity.handle], forDocument: card)
+                        if shared["name"] as? String != name {
+                            transaction.updateData(["name": name], forDocument: card)
                         }
                     }
                 }
@@ -296,6 +292,6 @@ nonisolated private enum TournamentError: LocalizedError {
 private enum ProfileInputError: LocalizedError {
     case invalidLengths
     var errorDescription: String? {
-        "Enter a display name of 1–60 characters, a gamertag up to 32 characters, and a bio up to 120 characters."
+        "Enter a display name of 1–60 characters and a bio up to 120 characters."
     }
 }

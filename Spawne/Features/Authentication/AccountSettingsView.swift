@@ -16,7 +16,7 @@ struct AccountSettingsView: View {
                     if let email = AuthService.shared.currentEmail {
                         LabeledContent("Email", value: email)
                     }
-                    NavigationLink("Sign-in username") { UsernameSettingsView() }
+                    NavigationLink("Gamertag") { UsernameSettingsView() }
                     if AuthService.shared.currentEmail != nil {
                         NavigationLink("Change email") { ChangeEmailView() }
                     }

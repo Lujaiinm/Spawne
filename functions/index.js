@@ -22,12 +22,17 @@ export const spawneAccountUsername = onCall(options, async ({ auth: session, dat
   const uid = session.uid;
   const user = await auth.getUser(uid);
   if (user.disabled || !user.email || !user.providerData.some(p => p.providerId === "password")) {
-    throw new HttpsError("failed-precondition", "Add an email and password first.");
+    throw new HttpsError("failed-precondition", "Add an email and password before claiming a gamertag.");
   }
 
   const owner = owners.doc(uid);
+  const profile = db.collection("users").doc(uid);
+  const publicCard = db.collection("spawnePlayersPublic").doc(uid);
   if (data?.username === undefined) {
-    return { username: (await owner.get()).get("username") ?? "" };
+    const claimed = (await owner.get()).get("username");
+    if (claimed) return { username: claimed };
+    const existing = (await profile.get()).get("gamertag");
+    return { username: typeof existing === "string" ? existing : "" };
   }
   const username = normalizeUsername(data.username);
   if (!username) throw new HttpsError("invalid-argument", "Use 3–24 letters, numbers or underscores.");
@@ -37,16 +42,21 @@ export const spawneAccountUsername = onCall(options, async ({ auth: session, dat
     const next = aliases.doc(username);
     const current = await tx.get(next);
     if (current.exists && current.get("uid") !== uid) {
-      throw new HttpsError("already-exists", "That username is taken.");
+      throw new HttpsError("already-exists", "That gamertag is taken.");
     }
 
-    if (previous && previous !== username) {
-      const old = aliases.doc(previous);
-      const oldRecord = await tx.get(old);
-      if (oldRecord.get("uid") === uid) tx.delete(old);
-    }
+    const profileRecord = await tx.get(profile);
+    const card = await tx.get(publicCard);
+    const old = previous && previous !== username ? aliases.doc(previous) : null;
+    const oldRecord = old ? await tx.get(old) : null;
+
+    if (oldRecord?.get("uid") === uid) tx.delete(old);
     tx.set(next, { uid });
     tx.set(owner, { username });
+    tx.set(profile, { gamertag: username, username }, { merge: true });
+    if (card.exists && profileRecord.get("isPrivate") !== true) {
+      tx.update(publicCard, { handle: username });
+    }
   });
   return { username };
 });
@@ -54,7 +64,7 @@ export const spawneAccountUsername = onCall(options, async ({ auth: session, dat
 export const spawneResolveLogin = onCall(options, async ({ data }) => {
   const username = normalizeUsername(data?.username);
   const password = data?.password;
-  const invalid = () => new HttpsError("unauthenticated", "That username and password didn’t match.");
+  const invalid = () => new HttpsError("unauthenticated", "That gamertag and password didn’t match.");
   if (!username || typeof password !== "string" || !password || password.length > 4096) throw invalid();
 
   const uid = (await aliases.doc(username).get()).get("uid");
@@ -82,10 +92,10 @@ export const spawneResolveLogin = onCall(options, async ({ data }) => {
       signal: AbortSignal.timeout(8000)
     });
   } catch {
-    throw new HttpsError("unavailable", "Username login is unavailable. Try again or use your email.");
+    throw new HttpsError("unavailable", "Gamertag sign-in is unavailable. Try again or use your email.");
   }
   if (response.status >= 500) {
-    throw new HttpsError("unavailable", "Username login is unavailable. Try again or use your email.");
+    throw new HttpsError("unavailable", "Gamertag sign-in is unavailable. Try again or use your email.");
   }
   if (!response.ok) throw invalid();
   const result = await response.json();

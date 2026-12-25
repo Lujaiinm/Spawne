@@ -13,7 +13,7 @@ struct UsernameSettingsView: View {
     var body: some View {
         Form {
             Section {
-                TextField("Username", text: Binding(get: { username }, set: {
+                TextField("Gamertag", text: Binding(get: { username }, set: {
                     username = $0
                     saved = false
                     error = nil
@@ -22,19 +22,19 @@ struct UsernameSettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 if loading {
-                    ProgressView("Loading username")
+                    ProgressView("Loading gamertag")
                 } else {
-                    Button(saving ? "Saving…" : "Save username") { Task { await save() } }
+                    Button(saving ? "Saving…" : "Save gamertag") { Task { await save() } }
                         .disabled(saving || UsernameService.normalized(username) == nil)
                 }
             } footer: {
-                Text("Use 3–24 letters, numbers, or underscores. Your recovery email still works for signing in.")
+                Text("Your gamertag is your username. Save it to use it for sign-in and show it on your shared player card. Use 3–24 letters, numbers, or underscores.")
             }
             if let error { Text(error).foregroundStyle(.pink) }
-            if saved { Label("Username saved", systemImage: "checkmark.circle").foregroundStyle(.green) }
+            if saved { Label("Gamertag saved", systemImage: "checkmark.circle").foregroundStyle(.green) }
             if let onFinish { Button("Skip for now", action: onFinish).disabled(saving) }
         }
-        .navigationTitle("Sign-in username")
+        .navigationTitle("Gamertag")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if let suggestion { username = suggestion }

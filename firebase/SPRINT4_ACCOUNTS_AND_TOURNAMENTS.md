@@ -2,7 +2,7 @@
 
 ## Enable username sign-in
 
-Spawne creates Firebase email/password accounts. A player can reserve a unique sign-in username during registration or later in Profile → Account → Sign-in username. The public gamertag remains editable separately. Email remains available for sign-in and password recovery.
+Spawne creates Firebase email/password accounts. The player’s gamertag is their unique sign-in username. They can claim it during registration or in Profile → Account → Gamertag. Changing it updates the private profile and any existing public card, and releases the old login alias. The display name remains a separate editable label. Email remains available for sign-in and password recovery.
 
 1. In the existing Firestore rules, add both matches from `firebase/account-usernames.rules.fragment` inside `match /databases/{database}/documents`. Verify that no overlapping wildcard permits mobile client reads or writes on those collections.
 2. In an authenticated Cloud Shell with the branch checked out, run `npm install --prefix functions`, then `npx firebase-tools deploy --only functions:spawne-usernames --project spawne-e3232`. The deployment asks for `SPAWNE_AUTH_WEB_API_KEY`. Use an API key from the same project that permits the Identity Toolkit API from the server runtime. Functions deployment requires the project's billing plan to support Cloud Functions.

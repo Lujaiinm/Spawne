@@ -67,11 +67,11 @@ private enum UsernameError: LocalizedError {
     case invalid, unavailable, taken, signIn, credentials
     var errorDescription: String? {
         switch self {
-        case .invalid: "Use 3–24 letters, numbers, or underscores for your username."
-        case .unavailable: "Username login is unavailable right now. You can still sign in with email."
-        case .taken: "That username is taken. Choose another one."
+        case .invalid: "Use 3–24 letters, numbers, or underscores for your gamertag."
+        case .unavailable: "Gamertag sign-in isn’t available yet. Use your email instead."
+        case .taken: "That gamertag is taken. Choose another one."
         case .signIn: "Sign in with your email and password first."
-        case .credentials: "That username and password didn’t match. Check both or sign in with email."
+        case .credentials: "That gamertag and password didn’t match. Check both or sign in with email."
         }
     }
 }
