@@ -23,7 +23,7 @@ struct LoginView: View {
     @State private var mode: Mode
     @State private var email: String
     @State private var password = ""
-    @State private var registrationUsername = ""
+    @State private var registrationGamertag = ""
     @State private var busy = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
@@ -61,24 +61,24 @@ struct LoginView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(mode == .signIn ? "Email or gamertag" : "Email address")
+                    Text("Email address")
                         .font(.subheadline.weight(.semibold))
-                    TextField(mode == .signIn ? "Email or gamertag" : "Email address", text: $email)
-                        .textContentType(mode == .signIn ? .username : .emailAddress)
-                        .keyboardType(mode == .signIn ? .default : .emailAddress)
+                    TextField("Email address", text: $email)
+                        .textContentType(.emailAddress)
+                        .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(14)
                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
 
                     if mode == .createAccount {
-                        TextField("Gamertag (optional)", text: $registrationUsername)
+                        TextField("Gamertag (optional)", text: $registrationGamertag)
                             .textContentType(.username)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(14)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                        Text("Your gamertag doubles as your sign-in name. Your email is used for account recovery.")
+                        Text("Your gamertag is shown on your player card. Use your email to sign in and reset your password.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,9 +172,6 @@ struct LoginView: View {
 
     private func changeMode(_ next: Mode) {
         mode = next
-        if next != .signIn && (!email.contains("@") || email.hasPrefix("@")) {
-            email = ""
-        }
         password = ""
         errorMessage = nil
         successMessage = nil
@@ -183,22 +180,18 @@ struct LoginView: View {
     private func submit() async {
         let email = cleanEmail
         let password = password
-        let providedUsername = registrationUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        if mode == .createAccount, !providedUsername.isEmpty, UsernameService.normalized(providedUsername) == nil {
+        let providedGamertag = registrationGamertag.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .createAccount, !providedGamertag.isEmpty, ProfileAndTournamentService.normalizedGamertag(providedGamertag) == nil {
             errorMessage = "Use 3–24 letters, numbers, or underscores for your gamertag."
             return
         }
         await run {
             switch mode {
             case .signIn:
-                if email.contains("@"), !email.hasPrefix("@") {
-                    try await AuthService.shared.signIn(email: email, password: password)
-                } else {
-                    try await UsernameService.signIn(username: email, password: password)
-                }
+                try await AuthService.shared.signIn(email: email, password: password)
             case .createAccount:
                 try await AuthService.shared.createAccount(email: email, password: password,
-                                                         username: UsernameService.normalized(providedUsername))
+                                                         gamertag: ProfileAndTournamentService.normalizedGamertag(providedGamertag))
             case .resetPassword:
                 try await AuthService.shared.resetPassword(email: email)
                 successMessage = "If an account uses this email, check your inbox for a reset link."

@@ -57,6 +57,43 @@ final class ProfileAndTournamentService {
         }
     }
 
+    static func normalizedGamertag(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tag = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
+        return tag.range(of: "^[A-Za-z0-9_]{3,24}$", options: .regularExpression) != nil ? tag : nil
+    }
+
+    func saveGamertag(_ input: String) async throws -> String {
+        guard let gamertag = Self.normalizedGamertag(input) else {
+            throw ProfileInputError.invalidGamertag
+        }
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let user = db.collection("users").document(uid)
+        let card = db.collection("spawnePlayersPublic").document(uid)
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let profile = try transaction.getDocument(user).data() ?? [:]
+                let isPrivate = profile["isPrivate"] as? Bool == true
+                let shared = isPrivate ? nil : try transaction.getDocument(card).data()
+                var fields: [String: Any] = ["gamertag": gamertag, "username": gamertag]
+                if profile["displayName"] == nil,
+                   let legacyName = profile["username"] as? String,
+                   !legacyName.isEmpty {
+                    fields["displayName"] = legacyName
+                }
+                transaction.setData(fields, forDocument: user, merge: true)
+                if let shared, shared["handle"] as? String != gamertag {
+                    transaction.updateData(["handle": gamertag], forDocument: card)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+        return gamertag
+    }
+
     func synchronizeActivityStatus(_ selection: PlayerActivityStatus? = nil) async throws {
         let uid = try await AuthService.shared.signInIfNeeded()
         let user = db.collection("users").document(uid)
@@ -290,8 +327,11 @@ nonisolated private enum TournamentError: LocalizedError {
 }
 
 private enum ProfileInputError: LocalizedError {
-    case invalidLengths
+    case invalidLengths, invalidGamertag
     var errorDescription: String? {
-        "Enter a display name of 1–60 characters and a bio up to 120 characters."
+        switch self {
+        case .invalidLengths: "Enter a display name of 1–60 characters and a bio up to 120 characters."
+        case .invalidGamertag: "Use 3–24 letters, numbers, or underscores for your gamertag."
+        }
     }
 }

@@ -64,7 +64,7 @@ struct ProfileView: View {
                 EditProfileView(profile: $profile)
             }
             .navigationDestination(isPresented: $showAccount) {
-                AccountSettingsView()
+                AccountSettingsView { profile.gamertag = $0 }
             }
             .sheet(isPresented: $showGuardian) {
                 NavigationStack {
@@ -632,6 +632,7 @@ struct EditProfileView: View {
     @State private var uploadedAvatarURL: String?
     @State private var uploadedBannerURL: String?
     @State private var isSaving = false
+    @State private var editingGamertag = false
     @State private var saveError: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -659,7 +660,10 @@ struct EditProfileView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 LabeledContent("Gamertag", value: draft.gamertag.isEmpty ? "Not set" : draft.gamertag)
                                     .font(.subheadline)
-                                Text("Change your gamertag and sign-in name in Profile → Account → Gamertag.")
+                                Button("Edit gamertag") { editingGamertag = true }
+                                    .frame(minHeight: 44)
+                                    .disabled(isSaving)
+                                Text("Your gamertag is shown on your player card.")
                                     .font(.footnote)
                                     .foregroundStyle(PT.textSecondary)
                             }
@@ -721,6 +725,12 @@ struct EditProfileView: View {
         .onChange(of: bannerItem) { _, _ in uploadedBannerURL = nil }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+        .navigationDestination(isPresented: $editingGamertag) {
+            GamertagSettingsView(onSaved: { gamertag in
+                profile.gamertag = gamertag
+                draft.gamertag = gamertag
+            })
+        }
         .toolbar(.hidden, for: .tabBar)
     }
 

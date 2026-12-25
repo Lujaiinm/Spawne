@@ -1,8 +1,0 @@
-// Insert in match /databases/{database}/documents.
-// Keep overlapping wildcard grants away from both collections.
-match /spawneLoginAliases/{username} {
-  allow read, write: if false;
-}
-match /spawneLoginAliasOwners/{uid} {
-  allow read, write: if false;
-}

@@ -7,7 +7,7 @@ final class AuthService {
 
     private init() {}
 
-    private(set) var registrationUsername: String?
+    private(set) var registrationGamertag: String?
 
     var currentUserId: String? {
         Auth.auth().currentUser?.uid
@@ -29,19 +29,19 @@ final class AuthService {
         _ = try await Auth.auth().signIn(withEmail: email, password: password)
     }
 
-    func createAccount(email: String, password: String, username: String? = nil) async throws {
-        registrationUsername = username
+    func createAccount(email: String, password: String, gamertag: String? = nil) async throws {
+        registrationGamertag = gamertag
         do {
             _ = try await Auth.auth().createUser(withEmail: email, password: password)
         } catch {
-            registrationUsername = nil
+            registrationGamertag = nil
             throw error
         }
     }
 
-    func takeRegistrationUsername() -> String? {
-        defer { registrationUsername = nil }
-        return registrationUsername
+    func takeRegistrationGamertag() -> String? {
+        defer { registrationGamertag = nil }
+        return registrationGamertag
     }
 
     func addGuestLogin(email: String, password: String) async throws {
