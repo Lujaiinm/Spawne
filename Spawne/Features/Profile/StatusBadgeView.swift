@@ -199,7 +199,7 @@ struct ActivityStatusView: View {
                     Image(systemName: "info.circle")
                         .foregroundColor(mint)
 
-                    Text("Your activity status lets your friends know when you're available to play.")
+                    Text("People who can find your shared player card can see this status in chat.")
                         .font(.caption)
                         .foregroundColor(.gray)
 
@@ -305,13 +305,7 @@ struct ActivityStatusView: View {
         }
 
         do {
-            try await Firestore.firestore()
-                .collection("users")
-                .document(uid)
-                .setData([
-                    "status": status.rawValue,
-                    "statusUpdatedAt": FieldValue.serverTimestamp()
-                ], merge: true)
+            try await ProfileAndTournamentService.shared.synchronizeActivityStatus(status)
 
             withAnimation(.easeInOut(duration: 0.2)) {
                 selectedStatus = status

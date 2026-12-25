@@ -108,7 +108,7 @@ struct PTHeader: View {
                         Image(systemName: "arrow.left")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
+                            .frame(width: 44, height: 44)
                             .background(Circle().fill(PT.card))
                             .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
                     }

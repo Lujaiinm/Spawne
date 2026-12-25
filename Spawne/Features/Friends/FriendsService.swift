@@ -23,6 +23,13 @@ struct PlayerIdentity: Sendable {
         handle = first(["gamertag", "handle"], or: "@\(uid.prefix(6))")
     }
 
+    nonisolated static func isRetiredDemoCard(_ fields: [String: Any]) -> Bool {
+        let name = fields["name"] as? String
+        let handle = (fields["handle"] as? String)?.lowercased()
+        return (name == "Omar (Demo)" && handle == "@omarr-demo") ||
+            (name == "Maya (Demo)" && handle == "@mayaplays-demo")
+    }
+
     nonisolated static func read(_ transaction: Transaction, user: DocumentReference,
                                  fallback: String) throws -> String {
         let fields = try transaction.getDocument(user).data() ?? [:]
@@ -112,7 +119,10 @@ final class FriendsService: ObservableObject {
         let playersListener = directory.addSnapshotListener { [weak self] snapshot, error in
             let sharedCard = snapshot?.documents.contains { $0.documentID == uid } == true
             let rows: [FriendPlayer] = snapshot?.documents
-                .filter { $0.documentID != uid }
+                .filter { document in
+                    document.documentID != uid &&
+                        !PlayerIdentity.isRetiredDemoCard(document.data())
+                }
                 .map { document in
                     let data = document.data()
                     return FriendPlayer(id: document.documentID,
@@ -177,10 +187,12 @@ final class FriendsService: ObservableObject {
                     ])
                 }
                 let identity = PlayerIdentity(uid: uid, fields: fields)
-                let playing = fields["isPlaying"] as? Bool ?? (fields["status"] as? String == "playing")
+                let status = (fields["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:))
+                let activity = status?.rawValue ?? (fields["activity"] as? String ?? "")
+                let playing = status.map { $0 == .inGame } ?? (fields["isPlaying"] as? Bool ?? false)
                 let cardFields: [String: Any] = [
                     "name": identity.name, "handle": identity.handle,
-                    "activity": String((fields["activity"] as? String ?? "").prefix(80)),
+                    "activity": String(activity.prefix(80)),
                     "isPlaying": playing
                 ]
                 transaction.setData(cardFields, forDocument: card, merge: true)

@@ -515,21 +515,7 @@ struct HomeFeedView: View {
             NavigationLink {
                 NotificationsView()
             } label: {
-                ZStack(alignment: .topTrailing) {
-                    Circle()
-                        .fill(cardColor)
-                        .frame(width: 44, height: 44)
-                        .overlay {
-                            Image(systemName: "bell")
-                                .font(.system(size: 18))
-                                .foregroundColor(.white)
-                        }
-
-                    Circle()
-                        .fill(mint)
-                        .frame(width: 8, height: 8)
-                        .offset(x: -9, y: 9)
-                }
+                InboxBell()
             }
             .buttonStyle(.plain)
         }

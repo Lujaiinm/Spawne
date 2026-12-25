@@ -28,7 +28,62 @@ final class ProfileAndTournamentService {
         ]
         if let avatarURL { fields["avatarURL"] = avatarURL }
         if let bannerURL { fields["bannerURL"] = bannerURL }
-        try await db.collection("users").document(uid).setData(fields, merge: true)
+        let user = db.collection("users").document(uid)
+        if !profile.isPrivate {
+            try await user.setData(fields, merge: true)
+            return
+        }
+
+        let card = db.collection("spawnePlayersPublic").document(uid)
+        _ = try await db.runTransaction { [fields] transaction, errorPointer in
+            do {
+                let activity = try transaction.getDocument(card).data()?["activity"] as? String
+                transaction.setData(fields, forDocument: user, merge: true)
+                if activity.flatMap(PlayerActivityStatus.init(rawValue:)) != nil {
+                    transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+    }
+
+    func synchronizeActivityStatus(_ selection: PlayerActivityStatus? = nil) async throws {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let user = db.collection("users").document(uid)
+        let card = db.collection("spawnePlayersPublic").document(uid)
+
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let profile = try transaction.getDocument(user).data() ?? [:]
+                let status = selection ?? (profile["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:))
+                guard let status else { return nil }
+
+                let shareStatus = profile["isPrivate"] as? Bool != true
+                let sharedFields = shareStatus ? try transaction.getDocument(card).data() : nil
+
+                if selection != nil {
+                    transaction.setData([
+                        "status": status.rawValue,
+                        "statusUpdatedAt": FieldValue.serverTimestamp()
+                    ], forDocument: user, merge: true)
+                }
+
+                if let sharedFields {
+                    let isPlaying = status == .inGame
+                    if sharedFields["activity"] as? String != status.rawValue ||
+                        sharedFields["isPlaying"] as? Bool != isPlaying {
+                        transaction.updateData(["activity": status.rawValue, "isPlaying": isPlaying], forDocument: card)
+                    }
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
     }
 
     func loadTournaments() async throws -> [TournamentModel] {

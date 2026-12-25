@@ -1,5 +1,4 @@
 import SwiftUI
-import FirebaseFirestore
 
 enum ChatPalette {
     // Surfaces and accents follow the equipped reward theme (Sprint 4 global theme fix).
@@ -8,12 +7,10 @@ enum ChatPalette {
     static var field: Color { PT.field }
     static let chip = Color(chatHex: 0x2A2B35)
     static let border = Color(chatHex: 0x23242E)
-    static let divider = Color(chatHex: 0x1C1D26)
     static var violet: Color { PT.accent }
-    static let accentText = Color(chatHex: 0x8B7BFF)
+    static var accentText: Color { PT.highlight }
     static let blue = Color(chatHex: 0x5B9DFF)
-    static var mint: Color { PT.highlight }
-    static let muted = Color(chatHex: 0x8A8D9B)
+    static let muted = Color(chatHex: 0xADB2C3)
 
     private static let friendAccents: [String: UInt32] = [
         "Zayed": 0x3F4A5C,
@@ -34,31 +31,6 @@ extension Color {
         let green = Double((chatHex >> 8) & 0xFF) / 255.0
         let blue = Double(chatHex & 0xFF) / 255.0
         self.init(red: red, green: green, blue: blue)
-    }
-}
-
-// Raw values match PlayerActivityStatus, so they can be read from users/{userId}.status
-enum PresenceState: String {
-    case online = "Online"
-    case inGame = "In-Game"
-    case away = "Away"
-    case offline = "Offline"
-
-    var color: Color {
-        switch self {
-        case .online:
-            return ChatPalette.blue
-        case .inGame:
-            return ChatPalette.violet
-        case .away:
-            return .orange
-        case .offline:
-            return ChatPalette.muted
-        }
-    }
-
-    var label: String {
-        rawValue
     }
 }
 
@@ -118,7 +90,7 @@ struct AvatarFace: View {
 struct ChatAvatar: View {
     var name: String
     var accent: Color
-    var presence: PresenceState?
+    var presence: PlayerActivityStatus?
     var size: CGFloat
     var ring: CGFloat = 0
 
@@ -179,10 +151,14 @@ struct GroupAvatar: View {
 
 struct MessagesView: View {
     @Binding var requestedHandle: String?
+    @Binding var requestedChatID: String?
 
-    init(requestedHandle: Binding<String?> = .constant(nil)) {
+    init(requestedHandle: Binding<String?> = .constant(nil), requestedChatID: Binding<String?> = .constant(nil)) {
         _requestedHandle = requestedHandle
+        _requestedChatID = requestedChatID
     }
+
+    private enum Destination: Hashable { case notifications, conversation }
 
     // MARK: Firebase states
 
@@ -190,13 +166,12 @@ struct MessagesView: View {
 
     @State private var chats: [ChatThread] = []
     @State private var userId: String?
-    @State private var chatListener: ListenerRegistration?
+    @State private var reloadID = UUID()
     @State private var isLoading = true
     @State private var errorMessage = ""
     @State private var composer: ChatComposerMode?
     @State private var selectedChat: ChatThread?
-    @State private var showChat = false
-    @State private var showNotifications = false
+    @State private var path: [Destination] = []
     @State private var directoryPlayers: [ChatMember] = []
     @State private var directoryLoading = false
     @State private var directoryError: String?
@@ -221,17 +196,12 @@ struct MessagesView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack {
-                ChatPalette.background.ignoresSafeArea()
+                PTBackground()
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
-                        header
-                        Rectangle()
-                            .fill(ChatPalette.border)
-                            .frame(height: 1)
-                            .padding(.horizontal, -18)
                         actionButtons
                         searchField
 
@@ -239,7 +209,7 @@ struct MessagesView: View {
                             Text(errorMessage)
                                 .font(.system(size: 14))
                                 .foregroundColor(.red)
-                            Button("Retry inbox") { Task { await retryInbox() } }
+                            Button("Retry inbox") { reloadID = UUID() }
                                 .foregroundColor(ChatPalette.accentText)
                         }
                         if !inbox.errorMessage.isEmpty {
@@ -261,18 +231,21 @@ struct MessagesView: View {
                     .padding(.bottom, 120)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { header }
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showChat) {
-                if let selectedChat, let userId {
-                    ChatRoomView(chat: selectedChat, userId: userId)
+            .navigationDestination(for: Destination.self) { route in
+                switch route {
+                case .notifications:
+                    NotificationsView()
+                case .conversation:
+                    if let selectedChat, let userId {
+                        ChatRoomView(chat: selectedChat, userId: userId).id(selectedChat.id)
+                    }
                 }
-            }
-            .navigationDestination(isPresented: $showNotifications) {
-                NotificationsView()
             }
         }
         .sheet(item: $composer, onDismiss: {
-            if selectedChat != nil { showChat = true }
+            if selectedChat != nil { path = [.conversation] }
         }) { mode in
             ChatComposerView(mode: mode) { chat in
                 selectedChat = chat
@@ -285,16 +258,14 @@ struct MessagesView: View {
                 requestedHandle = nil
             }
         }
-        .onChange(of: showChat) { _, presented in
-            if !presented { selectedChat = nil }
-        }
-        .onChange(of: inbox.pendingChatId, initial: true) { _, chatId in
-            if let chatId {
-                inbox.pendingChatId = nil
-                Task { await openChat(id: chatId) }
+        .task(id: requestedChatID) {
+            guard let chatId = requestedChatID else { return }
+            await openChat(id: chatId)
+            if !Task.isCancelled, requestedChatID == chatId {
+                requestedChatID = nil
             }
         }
-        .task {
+        .task(id: reloadID) {
             await loadInbox()
         }
         .task(id: isSearching) {
@@ -305,54 +276,24 @@ struct MessagesView: View {
     // MARK: Firebase - Load inbox
 
     private func loadInbox() async {
-        if chatListener != nil, userId != nil {
-            return
-        }
-
         errorMessage = ""
         isLoading = chats.isEmpty
-
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-
-            guard !Task.isCancelled else {
-                return
-            }
-
+            guard !Task.isCancelled else { return }
             userId = uid
-            startListeners(userId: uid)
-
+            for await result in ChatService.shared.conversations(for: uid) {
+                guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
+                isLoading = false
+                switch result {
+                case .success(let threads): chats = threads
+                case .failure(let error): errorMessage = error.friendlyDescription(action: "load messages")
+                }
+            }
         } catch {
             errorMessage = error.friendlyDescription(action: "load messages")
             isLoading = false
         }
-    }
-
-    private func retryInbox() async {
-        stopListeners()
-        await loadInbox()
-    }
-
-    // MARK: Firebase - Real-time listeners
-
-    private func startListeners(userId: String) {
-        stopListeners()
-
-        chatListener = ChatService.shared.listenToChats(userId: userId) { chats in
-            self.chats = chats
-            errorMessage = ""
-            isLoading = false
-        } onError: { error in
-            errorMessage = error.friendlyDescription(action: "load messages")
-            isLoading = false
-            chatListener?.remove()
-            chatListener = nil
-        }
-    }
-
-    private func stopListeners() {
-        chatListener?.remove()
-        chatListener = nil
     }
 
     // MARK: Open a chat from a notification or toast
@@ -362,15 +303,9 @@ struct MessagesView: View {
             let uid = try await AuthService.shared.signInIfNeeded()
             let chat = try await ChatService.shared.fetchChat(chatId: chatId)
 
-            if showNotifications || showChat {
-                showNotifications = false
-                showChat = false
-                try? await Task.sleep(for: .milliseconds(400))
-            }
-
+            guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
             userId = uid
-            selectedChat = chat
-            showChat = true
+            showConversation(chat)
         } catch {
             errorMessage = error.friendlyDescription(action: "open this chat")
         }
@@ -379,44 +314,26 @@ struct MessagesView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("YOUR COMMS")
-                    .font(.system(size: 13, weight: .semibold))
-                    .tracking(2.5)
-                    .foregroundColor(ChatPalette.muted)
-                Text("Messages")
-                    .font(.system(size: 34, weight: .bold))
-                    .foregroundColor(.white)
-            }
+        HStack(spacing: 12) {
+            Text("Messages")
+                .font(.system(size: 26, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
-            Button { showNotifications = true } label: {
-                ZStack(alignment: .topTrailing) {
-                    Circle()
-                        .fill(ChatPalette.card)
-                        .frame(width: 44, height: 44)
-                        .overlay(
-                            Circle().stroke(ChatPalette.border, lineWidth: 1)
-                        )
-                        .overlay(
-                            Image(systemName: "bell")
-                                .font(.system(size: 18))
-                                .foregroundColor(.white)
-                        )
-                    if inbox.unreadNotifications > 0 {
-                        Text("\(inbox.unreadNotifications)")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.black)
-                            .frame(minWidth: 18, minHeight: 18)
-                            .background(ChatPalette.blue)
-                            .clipShape(Circle())
-                            .offset(x: 4, y: -4)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Notifications, \(inbox.unreadNotifications) unread")
-            .padding(.top, 6)
+            Button { path.append(.notifications) } label: { InboxBell() }
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(PT.bg)
+        .overlay(alignment: .bottom) { Rectangle().fill(PT.stroke).frame(height: 1) }
+    }
+
+    private func showConversation(_ chat: ChatThread) {
+        selectedChat = chat
+        if composer != nil {
+            composer = nil
+        } else {
+            path = [.conversation]
         }
     }
 
@@ -540,8 +457,7 @@ struct MessagesView: View {
             let uid = try await AuthService.shared.signInIfNeeded()
             let chat = try await ChatService.shared.startChat(userId: uid, players: [player], groupName: nil)
             userId = uid
-            selectedChat = chat
-            showChat = true
+            showConversation(chat)
         } catch {
             directoryError = "Unable to start chat: \(error.localizedDescription)"
         }
@@ -550,7 +466,7 @@ struct MessagesView: View {
     // MARK: Conversation list
 
     private var recentSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 8) {
             Text("Recent")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundColor(.white)
@@ -563,7 +479,9 @@ struct MessagesView: View {
                     .padding(.top, 40)
             } else if let userId, !visibleChats.isEmpty {
                 ForEach(visibleChats) { chat in
-                    NavigationLink(destination: ChatRoomView(chat: chat, userId: userId)) {
+                    Button {
+                        showConversation(chat)
+                    } label: {
                         threadRow(chat, userId: userId)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -599,15 +517,16 @@ struct MessagesView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 16) {
                 if chat.isGroup {
-                    GroupAvatar(members: chat.members(excluding: userId), size: 64)
+                    GroupAvatar(members: chat.members(excluding: userId), size: 44)
                 } else {
-                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: nil, size: 64, ring: 4)
+                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: nil, size: 44, ring: 3)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text(title)
-                            .font(.system(size: 19, weight: .semibold))
+                            .lineLimit(1)
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(.white)
                         Spacer()
                         Text(chat.lastMessageAt?.shortTimeAgo ?? "")
@@ -629,11 +548,9 @@ struct MessagesView: View {
                         .clipShape(Circle())
                 }
             }
-            .padding(.vertical, 16)
-
-            Rectangle()
-                .fill(ChatPalette.divider)
-                .frame(height: 1)
+            .padding(14)
+            .ptCard(radius: 16)
+            .contentShape(Rectangle())
         }
     }
 }

@@ -1,11 +1,11 @@
 import SwiftUI
-import FirebaseFirestore
 
 struct ChatRoomView: View {
     let chat: ChatThread
     let userId: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var inbox = InboxStore.shared
 
     // MARK: Firebase states
@@ -13,23 +13,37 @@ struct ChatRoomView: View {
     @State private var messages: [ChatMessage] = []
     @State private var isLoadingMessages = true
     @State private var lastMarkedMessageId: String?
-    @State private var showInviteConfirm = false
-    @State private var presence: PresenceState = .offline
-    @State private var listener: ListenerRegistration?
+    @State private var showInvite = false
+    @State private var inviteError: String?
+    @State private var showMembers = false
+    @State private var activity: PlayerActivityStatus?
+    @State private var reloadID = UUID()
+    @State private var loadError: String?
     @State private var errorMessage = ""
+    @State private var isSending = false
 
     // MARK: UI states
 
     @State private var draft: String = ""
     @FocusState private var inputFocused: Bool
+    @State private var typingEvents: [String: Date] = [:]
+    @State private var typingNames: [String] = []
+    @State private var typingIdleTask: Task<Void, Never>?
+    @State private var lastTypingPublish: ContinuousClock.Instant?
+
+    private static let inviteText = "🎮 Want to squad up? Let's play!"
 
     private var title: String {
         chat.title(for: userId)
     }
 
+    private var peerID: String? {
+        chat.isGroup ? nil : chat.otherMemberIds(for: userId).first
+    }
+
     var body: some View {
         ZStack {
-            ChatPalette.background.ignoresSafeArea()
+            PTBackground()
 
             VStack(spacing: 0) {
                 header
@@ -38,87 +52,179 @@ struct ChatRoomView: View {
                     .frame(height: 1)
                 messageList
 
-                if !errorMessage.isEmpty {
+                if let loadError {
                     HStack(spacing: 12) {
-                        Text(errorMessage)
-                            .font(.system(size: 13))
-                            .foregroundColor(.red)
+                        Text(loadError).foregroundStyle(PT.danger)
                         Spacer()
-                        Button("Retry") {
-                            Task { await openChat() }
-                        }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(ChatPalette.accentText)
+                        Button("Retry") { reloadID = UUID() }.frame(minHeight: 44)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 6)
+                    .font(.subheadline)
+                    .padding(.horizontal, 20)
+                }
+                if !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(PT.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
                 }
 
+                if draft.utf8.count > 4000 {
+                    Text("This message is too long. Shorten it before sending.")
+                        .font(.footnote)
+                        .foregroundStyle(PT.danger)
+                        .padding(.horizontal, 20)
+                }
+                if !typingNames.isEmpty {
+                    Text(typingLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(ChatPalette.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(1)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
+                }
                 inputBar
             }
         }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .confirmationDialog("Invite \(title) to play?", isPresented: $showInviteConfirm, titleVisibility: .visible) {
-            Button("Send game invite") {
-                sendInvite()
+        .sheet(isPresented: $showInvite) {
+            inviteSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .interactiveDismissDisabled(isSending)
+        }
+        .sheet(isPresented: $showMembers) {
+            NavigationStack {
+                List(chat.memberIds, id: \.self) { id in
+                    HStack {
+                        Text(id == userId ? "You" : chat.memberNames[id] ?? "Player")
+                        Spacer()
+                        if id != userId { ChatActivityLabel(userID: id) }
+                    }
+                }
+                .navigationTitle("Group members")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showMembers = false }
+                    }
+                }
             }
-            Button("Cancel", role: .cancel) {}
         }
-        .task {
-            await openChat()
-        }
-        .onAppear {
-            inbox.activeChatId = chat.id
-        }
-        .onDisappear {
-            if inbox.activeChatId == chat.id {
-                inbox.activeChatId = nil
+        .task(id: reloadID) { await watchMessages() }
+        .task(id: chat.id) {
+            guard let chatID = chat.id else { return }
+            for await events in ChatService.shared.typingEvents(in: chatID) {
+                typingEvents = events
             }
-            listener?.remove()
-            listener = nil
-            Task {
-                await markAsRead()
+            typingEvents = [:]
+        }
+        .task(id: typingEvents) { await displayActiveTypers() }
+        .onChange(of: inputFocused) { _, focused in
+            if !focused { stopTyping() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopTyping() }
+        }
+        .onDisappear { stopTyping() }
+        .task(id: peerID) {
+            activity = nil
+            if let peerID {
+                for await latest in ChatService.shared.sharedActivity(for: peerID) {
+                    activity = latest
+                }
             }
         }
     }
 
-    // MARK: Firebase - Open chat
-
-    private func openChat() async {
-        guard let chatId = chat.id else {
-            return
+    private var typingLabel: String {
+        if let name = typingNames.first, typingNames.count == 1 {
+            return "\(name) is typing…"
         }
+        if typingNames.count == 2 {
+            return "\(typingNames[0]) and \(typingNames[1]) are typing…"
+        }
+        return "\(typingNames.count) people are typing…"
+    }
 
-        errorMessage = ""
-        isLoadingMessages = true
-        listener?.remove()
-        listener = ChatService.shared.listenToMessages(chatId: chatId) { messages in
-            self.messages = messages
-            isLoadingMessages = false
-
-            // Clears the unread badge while the chat is open, once per new incoming message
-            if let last = messages.last, last.senderId != userId, last.id != lastMarkedMessageId {
-                lastMarkedMessageId = last.id
-                Task { await markAsRead() }
+    private func displayActiveTypers() async {
+        let members = chat.otherMemberIds(for: userId)
+        while !Task.isCancelled {
+            let now = Date()
+            let active = members.filter { (typingEvents[$0] ?? .distantPast) > now }
+            typingNames = active.map { chat.memberNames[$0] ?? "Player" }
+            guard let expiry = active.compactMap({ typingEvents[$0] }).min() else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+            } catch {
+                return
             }
-        } onError: { error in
-            errorMessage = error.friendlyDescription(action: "load messages")
-            isLoadingMessages = false
         }
+    }
 
-        await markAsRead()
+    private var typingDraft: Binding<String> {
+        Binding(get: { draft }, set: { text in
+            draft = text
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                stopTyping()
+            } else {
+                publishTyping()
+            }
+        })
+    }
 
-        if !chat.isGroup, let friendId = chat.otherMemberIds(for: userId).first {
-            presence = await ChatService.shared.fetchPresence(userId: friendId)
+    private func publishTyping() {
+        guard let chatID = chat.id, scenePhase == .active else { return }
+        let now = ContinuousClock.now
+        if lastTypingPublish.map({ $0.duration(to: now) >= .seconds(2) }) ?? true {
+            ChatService.shared.setTyping(in: chatID, userID: userId, active: true)
+            lastTypingPublish = now
+        }
+        typingIdleTask?.cancel()
+        typingIdleTask = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            stopTyping()
+        }
+    }
+
+    private func stopTyping() {
+        typingIdleTask?.cancel()
+        typingIdleTask = nil
+        guard lastTypingPublish != nil, let chatID = chat.id else { return }
+        lastTypingPublish = nil
+        ChatService.shared.setTyping(in: chatID, userID: userId, active: false)
+    }
+
+    private func watchMessages() async {
+        guard let chatId = chat.id else { return }
+        inbox.activeChatId = chatId
+        defer { if inbox.activeChatId == chatId { inbox.activeChatId = nil } }
+        isLoadingMessages = messages.isEmpty
+        loadError = nil
+        var needsInitialRead = true
+        for await result in ChatService.shared.messages(in: chatId) {
+            guard !Task.isCancelled, AuthService.shared.currentUserId == userId else { return }
+            isLoadingMessages = false
+            switch result {
+            case .success(let latest):
+                messages = latest
+                let incoming = latest.last(where: { $0.senderId != userId })?.id
+                if needsInitialRead || incoming != lastMarkedMessageId {
+                    needsInitialRead = false
+                    lastMarkedMessageId = incoming
+                    await markAsRead()
+                }
+            case .failure(let error):
+                loadError = error.friendlyDescription(action: "load messages")
+            }
         }
     }
 
     private func markAsRead() async {
-        guard let chatId = chat.id else {
-            return
-        }
+        guard let chatId = chat.id, AuthService.shared.currentUserId == userId else { return }
 
         do {
             try await ChatService.shared.markAsRead(chatId: chatId, userId: userId)
@@ -132,33 +238,75 @@ struct ChatRoomView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !text.isEmpty else {
-            return
-        }
-
+        guard canSend else { return }
+        stopTyping()
         draft = ""
-        errorMessage = ""
+        submit(text)
+    }
 
-        // The listener shows the message right away, even before the server confirms it
+    private func sendInvite() {
+        guard !isSending, chat.id != nil, AuthService.shared.currentUserId == userId else { return }
+        isSending = true
+        inviteError = nil
         Task {
+            defer { isSending = false }
             do {
-                try await ChatService.shared.sendMessage(text, in: chat, from: userId)
+                try await ChatService.shared.sendMessage(Self.inviteText, in: chat, from: userId)
+                showInvite = false
             } catch {
-                draft = text
-                errorMessage = error.friendlyDescription(action: "send this message")
+                inviteError = error.friendlyDescription(action: "send this invite")
             }
         }
     }
 
-    private func sendInvite() {
-        errorMessage = ""
+    private var inviteSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    PTIconTile(systemName: "gamecontroller", tint: PT.highlight)
+                    Spacer()
+                    Button("Cancel") { showInvite = false }
+                        .frame(minHeight: 44)
+                        .disabled(isSending)
+                }
+                Text("Invite to play")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text("To: \(title)")
+                    .font(.subheadline)
+                    .foregroundStyle(ChatPalette.muted)
+                Text(Self.inviteText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .ptCard(radius: 16)
+                if let inviteError {
+                    Text(inviteError).font(.subheadline).foregroundStyle(PT.danger)
+                }
+                PTPrimaryButton(title: isSending ? "Sending…" : "Send invite") { sendInvite() }
+                    .disabled(isSending)
+            }
+            .padding(24)
+        }
+        .background { PTBackground() }
+    }
 
+    private func presentInvite() {
+        inputFocused = false
+        inviteError = nil
+        showInvite = true
+    }
+
+    private func submit(_ text: String) {
+        guard !isSending, chat.id != nil, AuthService.shared.currentUserId == userId else { return }
+        isSending = true
+        errorMessage = ""
         Task {
+            defer { isSending = false }
             do {
-                try await ChatService.shared.sendMessage("🎮 Want to squad up? Let's play!", in: chat, from: userId)
+                try await ChatService.shared.sendMessage(text, in: chat, from: userId)
             } catch {
-                errorMessage = error.friendlyDescription(action: "send this invite")
+                if draft.isEmpty { draft = text }
+                errorMessage = error.friendlyDescription(action: "send this message")
             }
         }
     }
@@ -172,7 +320,7 @@ struct ChatRoomView: View {
             }) {
                 Circle()
                     .fill(ChatPalette.card)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .overlay(
                         Circle().stroke(ChatPalette.border, lineWidth: 1)
                     )
@@ -187,36 +335,41 @@ struct ChatRoomView: View {
             if chat.isGroup {
                 GroupAvatar(members: chat.members(excluding: userId), size: 48)
             } else {
-                ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: presence, size: 48, ring: 3)
+                ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: activity, size: 48, ring: 3)
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
+                    .lineLimit(1)
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white)
-                Text(chat.isGroup ? "\(chat.memberIds.count) members" : presence.label)
-                    .font(.system(size: 13))
-                    .foregroundColor(chat.isGroup ? ChatPalette.muted : presence.color)
+                if chat.isGroup {
+                    Button("\(chat.memberIds.count) members") { showMembers = true }
+                        .font(.subheadline)
+                        .foregroundStyle(PT.highlight)
+                        .frame(minHeight: 44, alignment: .topLeading)
+                        .accessibilityHint("Shows the group member list")
+                } else if let activity {
+                    Text(activity.rawValue)
+                        .font(.subheadline)
+                        .foregroundStyle(activity.color)
+                }
             }
 
             Spacer()
 
-            Button(action: {
-                showInviteConfirm = true
-            }) {
-                Circle()
-                    .fill(ChatPalette.card)
-                    .frame(width: 40, height: 40)
-                    .overlay(
-                        Circle().stroke(ChatPalette.border, lineWidth: 1)
-                    )
-                    .overlay(
-                        Image(systemName: "gamecontroller")
-                            .font(.system(size: 16))
-                            .foregroundColor(ChatPalette.accentText)
-                    )
+            Button(action: presentInvite) {
+                Image(systemName: "gamecontroller")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(PT.highlight)
+                    .frame(width: 44, height: 44)
+                    .background(PT.card, in: Circle())
+                    .overlay(Circle().strokeBorder(PT.stroke))
             }
+            .buttonStyle(.plain)
+            .disabled(isSending || chat.id == nil)
             .accessibilityLabel("Invite to play")
+
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -279,13 +432,24 @@ struct ChatRoomView: View {
                         .foregroundColor(ChatPalette.accentText)
                         .padding(.horizontal, 4)
                 }
-                Text(message.text)
-                    .font(.system(size: 16))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(isMine ? ChatPalette.violet : ChatPalette.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                if message.text == Self.inviteText {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Play invite", systemImage: "gamecontroller")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(PT.highlight)
+                        Text(message.text).font(.subheadline).foregroundStyle(.white)
+                    }
+                    .padding(14)
+                    .ptCard(radius: 16)
+                } else {
+                    Text(message.text)
+                        .font(.system(size: 16))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(isMine ? ChatPalette.violet : ChatPalette.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                }
                 Text(message.sentAt?.formatted(date: .omitted, time: .shortened) ?? "")
                     .font(.system(size: 11))
                     .foregroundColor(ChatPalette.muted)
@@ -301,19 +465,7 @@ struct ChatRoomView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(ChatPalette.card)
-                .frame(width: 44, height: 44)
-                .overlay(
-                    Circle().stroke(ChatPalette.border, lineWidth: 1)
-                )
-                .overlay(
-                    Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.white)
-                )
-
-            TextField("", text: $draft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
+            TextField("", text: typingDraft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
                 .foregroundColor(.white)
                 .focused($inputFocused)
                 .submitLabel(.send)
@@ -331,14 +483,17 @@ struct ChatRoomView: View {
             Button(action: {
                 send()
             }) {
-                Circle()
-                    .fill(canSend ? ChatPalette.blue : ChatPalette.chip)
-                    .frame(width: 44, height: 44)
-                    .overlay(
+                ZStack {
+                    Circle().fill(canSend ? ChatPalette.blue : ChatPalette.chip)
+                    if isSending {
+                        ProgressView()
+                    } else {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundColor(canSend ? Color.black : ChatPalette.muted)
-                    )
+                    }
+                }
+                .frame(width: 44, height: 44)
             }
             .disabled(!canSend)
             .accessibilityLabel("Send")
@@ -350,7 +505,26 @@ struct ChatRoomView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isSending && chat.id != nil &&
+            !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            draft.utf8.count <= 4000
+    }
+}
+
+private struct ChatActivityLabel: View {
+    let userID: String
+    @State private var activity: PlayerActivityStatus?
+
+    var body: some View {
+        Group {
+            if let activity {
+                Text(activity.rawValue).font(.subheadline).foregroundStyle(activity.color)
+            }
+        }
+            .task(id: userID) {
+                activity = nil
+                for await latest in ChatService.shared.sharedActivity(for: userID) { activity = latest }
+            }
     }
 }
 
