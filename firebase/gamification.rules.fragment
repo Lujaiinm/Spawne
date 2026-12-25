@@ -129,37 +129,52 @@ match /users/{uid}/dailyDrops/{dayId} {
       && d.scored == false;
   }
 
+  // Firestore allows at most 10 variables per function, so the scoring
+  // maths is split into these small helpers.
+  // Which of the three answers match the key, e.g. [true, false, true].
+  function correctList(answers, key) {
+    return [answers[0] == key[0], answers[1] == key[1], answers[2] == key[2]];
+  }
+
+  function correctCount(answers, key) {
+    return (answers[0] == key[0] ? 1 : 0)
+      + (answers[1] == key[1] ? 1 : 0)
+      + (answers[2] == key[2] ? 1 : 0);
+  }
+
+  function streakFor(user, day) {
+    return spawneStreak(user.get('lastDropDay', -100), user.get('streakCount', 0),
+                        user.get('streakShields', 0), day);
+  }
+
+  function shieldUsedFor(user, day) {
+    return user.get('lastDropDay', -100) != day - 1
+      && spawneShieldApplies(user.get('lastDropDay', -100), user.get('streakCount', 0),
+                             user.get('streakShields', 0), day);
+  }
+
   // Step 2: score it once, in the same transaction as the user update.
   function validScore() {
     let before = resource.data;
     let d = request.resource.data;
     let user = get(spawneUserPath(uid)).data;
-    let userAfter = getAfter(spawneUserPath(uid)).data;
     let key = get(spawneKeyPath(before.day)).data.answers;
-    let c0 = before.answers[0] == key[0];
-    let c1 = before.answers[1] == key[1];
-    let c2 = before.answers[2] == key[2];
-    let count = (c0 ? 1 : 0) + (c1 ? 1 : 0) + (c2 ? 1 : 0);
-    let previousDay = user.get('lastDropDay', -100);
-    let previousStreak = user.get('streakCount', 0);
-    let shields = user.get('streakShields', 0);
-    let streak = spawneStreak(previousDay, previousStreak, shields, before.day);
-    let shieldUsed = previousDay != before.day - 1
-      && spawneShieldApplies(previousDay, previousStreak, shields, before.day);
+    let count = correctCount(before.answers, key);
+    let streak = streakFor(user, before.day);
     let multiplier = spawneMultiplier(streak);
     return before.scored == false
       && before.day >= spawneToday() - 1
       && d.diff(before).affectedKeys().hasOnly(
            ['scored', 'correct', 'correctCount', 'score', 'streak', 'multiplier', 'shieldUsed', 'scoredAt'])
       && d.scored == true
-      && d.correct == [c0, c1, c2]
+      && d.correct == correctList(before.answers, key)
       && d.correctCount == count
       && d.streak == streak
-      && d.shieldUsed == shieldUsed
+      && d.shieldUsed == shieldUsedFor(user, before.day)
       && d.multiplier == multiplier
       && d.score * 100 == spawneBaseScore(count) * multiplier
       && d.scoredAt == request.time
-      && userAfter.lastDropDay == before.day;
+      && getAfter(spawneUserPath(uid)).data.lastDropDay == before.day;
   }
 
   allow get, list: if isOwner();
