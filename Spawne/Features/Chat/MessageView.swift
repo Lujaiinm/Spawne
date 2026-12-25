@@ -2,16 +2,17 @@ import SwiftUI
 import FirebaseFirestore
 
 enum ChatPalette {
-    static let background = Color(chatHex: 0x08090D)
-    static let card = Color(chatHex: 0x13141B)
-    static let field = Color(chatHex: 0x101118)
+    // Surfaces and accents follow the equipped reward theme (Sprint 4 global theme fix).
+    static var background: Color { PT.bg }
+    static var card: Color { PT.card }
+    static var field: Color { PT.field }
     static let chip = Color(chatHex: 0x2A2B35)
     static let border = Color(chatHex: 0x23242E)
     static let divider = Color(chatHex: 0x1C1D26)
-    static let violet = Color(chatHex: 0x6C2BD9)
+    static var violet: Color { PT.accent }
     static let accentText = Color(chatHex: 0x8B7BFF)
     static let blue = Color(chatHex: 0x5B9DFF)
-    static let mint = Color(chatHex: 0x00F5D4)
+    static var mint: Color { PT.highlight }
     static let muted = Color(chatHex: 0x8A8D9B)
 
     private static let friendAccents: [String: UInt32] = [
@@ -185,15 +186,13 @@ struct MessagesView: View {
 
     // MARK: Firebase states
 
+    @ObservedObject private var inbox = InboxStore.shared
+
     @State private var chats: [ChatThread] = []
-    @State private var unreadNotificationCount = 0
     @State private var userId: String?
     @State private var chatListener: ListenerRegistration?
-    @State private var notificationListener: ListenerRegistration?
-    @State private var hasLoadedNotifications = false
     @State private var isLoading = true
     @State private var errorMessage = ""
-    @State private var notificationError = ""
     @State private var composer: ChatComposerMode?
     @State private var selectedChat: ChatThread?
     @State private var showChat = false
@@ -206,7 +205,6 @@ struct MessagesView: View {
     // MARK: UI states
 
     @State private var query: String = ""
-    @State private var toast: ToastData? = nil
 
     private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isSearching: Bool { !searchTerm.isEmpty }
@@ -241,10 +239,14 @@ struct MessagesView: View {
                             Text(errorMessage)
                                 .font(.system(size: 14))
                                 .foregroundColor(.red)
-                            Button("Retry inbox") { Task { await loadInbox() } }
+                            Button("Retry inbox") { Task { await retryInbox() } }
+                                .foregroundColor(ChatPalette.accentText)
                         }
-                        if !notificationError.isEmpty {
-                            Text(notificationError).font(.footnote).foregroundStyle(ChatPalette.muted)
+                        if !inbox.errorMessage.isEmpty {
+                            Text(inbox.errorMessage).font(.footnote).foregroundStyle(ChatPalette.muted)
+                            Button("Retry notifications") { inbox.retry() }
+                                .font(.footnote)
+                                .foregroundColor(ChatPalette.accentText)
                         }
 
                         if !isSearching || isLoading || !visibleChats.isEmpty {
@@ -286,24 +288,29 @@ struct MessagesView: View {
         .onChange(of: showChat) { _, presented in
             if !presented { selectedChat = nil }
         }
-        .toast($toast)
+        .onChange(of: inbox.pendingChatId, initial: true) { _, chatId in
+            if let chatId {
+                inbox.pendingChatId = nil
+                Task { await openChat(id: chatId) }
+            }
+        }
         .task {
             await loadInbox()
         }
         .task(id: isSearching) {
             if isSearching { await loadDirectory() }
         }
-        .onDisappear {
-            stopListeners()
-        }
     }
 
     // MARK: Firebase - Load inbox
 
     private func loadInbox() async {
+        if chatListener != nil, userId != nil {
+            return
+        }
+
         errorMessage = ""
-        notificationError = ""
-        isLoading = true
+        isLoading = chats.isEmpty
 
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
@@ -316,9 +323,14 @@ struct MessagesView: View {
             startListeners(userId: uid)
 
         } catch {
-            errorMessage = "Unable to load messages: \(error.localizedDescription)"
+            errorMessage = error.friendlyDescription(action: "load messages")
             isLoading = false
         }
+    }
+
+    private func retryInbox() async {
+        stopListeners()
+        await loadInbox()
     }
 
     // MARK: Firebase - Real-time listeners
@@ -331,30 +343,37 @@ struct MessagesView: View {
             errorMessage = ""
             isLoading = false
         } onError: { error in
-            errorMessage = "Unable to load messages: \(error.localizedDescription)"
+            errorMessage = error.friendlyDescription(action: "load messages")
             isLoading = false
-        }
-
-        notificationListener = NotificationService.shared.listenToNotifications(userId: userId) { items, added in
-            notificationError = ""
-            unreadNotificationCount = items.filter { !$0.isRead }.count
-
-            // The first update holds existing notifications, so only toast later ones
-            if hasLoadedNotifications, let newest = added.first {
-                toast = ToastData(style: newest.category.style, title: newest.title, message: newest.body)
-            }
-            hasLoadedNotifications = true
-        } onError: { error in
-            notificationError = "Unable to load notifications: \(error.localizedDescription)"
+            chatListener?.remove()
+            chatListener = nil
         }
     }
 
     private func stopListeners() {
         chatListener?.remove()
         chatListener = nil
-        notificationListener?.remove()
-        notificationListener = nil
-        hasLoadedNotifications = false
+    }
+
+    // MARK: Open a chat from a notification or toast
+
+    private func openChat(id chatId: String) async {
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            let chat = try await ChatService.shared.fetchChat(chatId: chatId)
+
+            if showNotifications || showChat {
+                showNotifications = false
+                showChat = false
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+
+            userId = uid
+            selectedChat = chat
+            showChat = true
+        } catch {
+            errorMessage = error.friendlyDescription(action: "open this chat")
+        }
     }
 
     // MARK: Header
@@ -384,8 +403,8 @@ struct MessagesView: View {
                                 .font(.system(size: 18))
                                 .foregroundColor(.white)
                         )
-                    if unreadNotificationCount > 0 {
-                        Text("\(unreadNotificationCount)")
+                    if inbox.unreadNotifications > 0 {
+                        Text("\(inbox.unreadNotifications)")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(.black)
                             .frame(minWidth: 18, minHeight: 18)
@@ -396,7 +415,7 @@ struct MessagesView: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Notifications, \(unreadNotificationCount) unread")
+            .accessibilityLabel("Notifications, \(inbox.unreadNotifications) unread")
             .padding(.top, 6)
         }
     }
@@ -414,7 +433,7 @@ struct MessagesView: View {
 
     private func openComposer(_ mode: ChatComposerMode) {
         selectedChat = nil
-        toast = nil
+        inbox.toast = nil
         composer = mode
     }
 
@@ -561,8 +580,9 @@ struct MessagesView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Start a message")
-                    Text("No conversations found")
+                    Text(isSearching ? "No conversations found" : "No conversations yet. Tap the bubble to start one.")
                         .font(.system(size: 15))
+                        .multilineTextAlignment(.center)
                         .foregroundColor(ChatPalette.muted)
                 }
                 .frame(maxWidth: .infinity)

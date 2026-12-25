@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct TournamentView: View {
-    @Binding var selectedTab: Int
+    var staffTools = false
     @Environment(\.dismiss) private var dismiss
     @State private var tournaments: [TournamentModel] = []
     @State private var selectedID: String?
@@ -11,6 +11,8 @@ struct TournamentView: View {
     @State private var isUpdating = false
     @State private var errorMessage: String?
     @State private var canHost = false
+    @State private var isAdmin = false
+    @State private var accessChecked = false
     @State private var showCreate = false
     @State private var showBracket = false
 
@@ -27,11 +29,23 @@ struct TournamentView: View {
         ZStack {
             PTBackground()
             VStack(spacing: 0) {
-                PTHeader(caption: "Weekly tournament", title: "Tournaments") {
+                PTHeader(caption: "Weekly tournaments", title: staffTools ? "Host & Admin" : "Tournaments") {
                     dismiss()
                 }
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
+                        if staffTools && accessChecked {
+                            Label(isAdmin ? "Admin" : canHost ? "Game Host" : "Player", systemImage: "person.badge.key")
+                            if !canHost && !isAdmin {
+                                Text("Host and admin actions require a role assigned to your Firebase account.")
+                                    .foregroundStyle(PT.textSecondary)
+                                if let uid {
+                                    LabeledContent("Firebase account ID", value: uid)
+                                        .font(.footnote)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
                         if canHost {
                             Button("Create tournament") { showCreate = true }
                                 .tint(PT.accent)
@@ -58,16 +72,19 @@ struct TournamentView: View {
                         } else if let tournament {
                             hero(tournament)
                             statTiles(tournament)
-                            if isRegistered {
+                            if staffTools && isAdmin {
+                                registrationManagement(for: tournament)
+                            }
+                            if !staffTools && isRegistered {
                                 registeredCard(tournament)
-                            } else if tournament.acceptsRegistration,
+                            } else if !staffTools && tournament.acceptsRegistration,
                                       tournament.registeredUserIds.count < tournament.maxTeams {
                                 PTPrimaryButton(title: isUpdating ? "Registering…" : "Register") {
                                     Task { await updateRegistration(in: tournament, registered: true) }
                                 }
                                 .disabled(isUpdating)
                             }
-                            howItWorks
+                            if !staffTools { howItWorks }
                         } else if errorMessage == nil {
                             Text("No tournaments scheduled.")
                                 .foregroundStyle(PT.textSecondary)
@@ -98,6 +115,11 @@ struct TournamentView: View {
         guard !isUpdating, !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        if staffTools {
+            canHost = false
+            isAdmin = false
+            accessChecked = false
+        }
         defer { isLoading = false }
         do {
             uid = try await AuthService.shared.signInIfNeeded()
@@ -106,7 +128,39 @@ struct TournamentView: View {
             if !events.contains(where: { $0.id == selectedID }) {
                 selectedID = events.first(where: { $0.id == "gulf_clash" })?.id ?? events.first?.id
             }
-            canHost = (try? await AuthService.shared.canHostTournaments()) ?? false
+            if staffTools {
+                let access = try await AuthService.shared.tournamentAccess(refresh: true)
+                canHost = access.canHost
+                isAdmin = access.isAdmin
+                accessChecked = true
+            } else {
+                canHost = (try? await AuthService.shared.tournamentAccess().canHost) ?? false
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func registrationManagement(for tournament: TournamentModel) -> some View {
+        Menu("Manage registration") {
+            Button("Open registration") { Task { await changeStatus(.open, for: tournament) } }
+                .disabled(tournament.status == TournamentStatus.open.rawValue)
+            Button("Close registration") { Task { await changeStatus(.closed, for: tournament) } }
+                .disabled(!tournament.acceptsRegistration)
+        }
+        .disabled(isUpdating || isLoading)
+    }
+
+    private func changeStatus(_ status: TournamentStatus, for tournament: TournamentModel) async {
+        guard isAdmin, !isUpdating, !isLoading else { return }
+        isUpdating = true
+        errorMessage = nil
+        defer { isUpdating = false }
+        do {
+            try await ProfileAndTournamentService.shared.setTournamentStatus(status, tournamentID: tournament.id)
+            if let index = tournaments.firstIndex(where: { $0.id == tournament.id }) {
+                tournaments[index].status = status.rawValue
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -425,5 +479,5 @@ private struct CreateTournamentView: View {
 }
 
 #Preview {
-    TournamentView(selectedTab: .constant(2))
+    TournamentView()
 }

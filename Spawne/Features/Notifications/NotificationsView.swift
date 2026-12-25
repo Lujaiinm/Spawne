@@ -25,6 +25,7 @@ struct NotificationsView: View {
     var showsBackButton: Bool = true
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var inbox = InboxStore.shared
 
     // MARK: Firebase states
 
@@ -71,10 +72,18 @@ struct NotificationsView: View {
                         Text(errorMessage)
                             .font(.system(size: 14))
                             .foregroundColor(.red)
+                        Button("Retry") {
+                            Task { await loadNotifications() }
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(ChatPalette.accentText)
                     }
 
                     notificationList
+
+                    #if DEBUG
                     toastPreviewCard
+                    #endif
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -97,6 +106,7 @@ struct NotificationsView: View {
 
     private func loadNotifications() async {
         errorMessage = ""
+        isLoading = items.isEmpty
 
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
@@ -112,12 +122,14 @@ struct NotificationsView: View {
                 self.items = items
                 isLoading = false
             } onError: { error in
-                errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+                errorMessage = error.friendlyDescription(action: "load notifications")
                 isLoading = false
+                listener?.remove()
+                listener = nil
             }
 
         } catch {
-            errorMessage = "Unable to load notifications: \(error.localizedDescription)"
+            errorMessage = error.friendlyDescription(action: "load notifications")
             isLoading = false
         }
     }
@@ -133,8 +145,16 @@ struct NotificationsView: View {
             do {
                 try await NotificationService.shared.markAsRead(item, userId: userId)
             } catch {
-                errorMessage = "Unable to update notification: \(error.localizedDescription)"
+                errorMessage = error.friendlyDescription(action: "update this notification")
             }
+        }
+    }
+
+    private func open(_ item: NotificationItem) {
+        markAsRead(item)
+
+        if let chatId = item.chatId {
+            inbox.pendingChatId = chatId
         }
     }
 
@@ -147,7 +167,7 @@ struct NotificationsView: View {
             do {
                 try await NotificationService.shared.markAllAsRead(items, userId: userId)
             } catch {
-                errorMessage = "Unable to update notifications: \(error.localizedDescription)"
+                errorMessage = error.friendlyDescription(action: "update notifications")
             }
         }
     }
@@ -243,7 +263,7 @@ struct NotificationsView: View {
             } else {
                 ForEach(visibleItems) { item in
                     Button(action: {
-                        markAsRead(item)
+                        open(item)
                     }) {
                         notificationRow(item)
                     }

@@ -6,15 +6,20 @@ struct DiscoverView: View {
 
     // MARK: App theme colors
 
-    let background = Color(red: 14/255, green: 14/255, blue: 20/255)
-    let cardColor = Color(red: 26/255, green: 28/255, blue: 40/255)
-    let violet = Color(red: 108/255, green: 43/255, blue: 217/255)
-    let mint = Color(red: 0, green: 245/255, blue: 212/255)
+    var background: Color { PT.bg }
+    var cardColor: Color { PT.card }
+    var violet: Color { PT.accent }
+    var mint: Color { PT.highlight }
 
     // MARK: UI states
 
-    @State private var searchText = ""
-    @State private var selectedTab = "All games"
+    @State private var searchText: String
+    @State private var selectedTab: String
+
+    init(favoritesOnly: Bool = false, gameName: String = "") {
+        _searchText = State(initialValue: gameName)
+        _selectedTab = State(initialValue: favoritesOnly ? "Favorites" : "All games")
+    }
     @State private var showPlatforms = false
 
     // MARK: Firebase states
@@ -46,6 +51,29 @@ struct DiscoverView: View {
         let hours: Int
         var favorite: Bool
         let lastPlayed: Date?
+
+        static func libraryQuery(for userID: String) -> Query {
+            Firestore.firestore().collection("games").whereField("userId", isEqualTo: userID)
+        }
+
+        static func fromLibrarySnapshot(_ snapshot: QuerySnapshot) -> [Game] {
+            snapshot.documents.compactMap { document in
+                let data = document.data()
+                guard let name = data["name"] as? String,
+                      let initials = data["initials"] as? String else { return nil }
+
+                return Game(
+                    id: document.documentID,
+                    name: name,
+                    initials: initials,
+                    status: data["status"] as? String ?? "",
+                    hours: data["hours"] as? Int ?? 0,
+                    favorite: data["favorite"] as? Bool ?? false,
+                    lastPlayed: (data["lastPlayed"] as? Timestamp)?.dateValue()
+                )
+            }
+            .sorted { ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast) }
+        }
 
         // Game cover colors
 
@@ -336,12 +364,7 @@ struct DiscoverView: View {
             let uid = try await AuthService.shared
                 .signInIfNeeded()
 
-            let database = Firestore.firestore()
-
-            let snapshot = try await database
-                .collection("games")
-                .whereField("userId", isEqualTo: uid)
-                .getDocuments(source: .server)
+            let snapshot = try await Game.libraryQuery(for: uid).getDocuments(source: .server)
 
             // Create sample games for an empty library
 
@@ -454,9 +477,7 @@ struct DiscoverView: View {
 
         listener?.remove()
 
-        listener = Firestore.firestore()
-            .collection("games")
-            .whereField("userId", isEqualTo: userId)
+        listener = Game.libraryQuery(for: userId)
             .addSnapshotListener { snapshot, error in
 
                 if let error = error {
@@ -474,35 +495,10 @@ struct DiscoverView: View {
                     return
                 }
 
-                let loadedGames: [Game] =
-                    snapshot.documents.compactMap { document in
-
-                        let data = document.data()
-
-                        guard let name = data["name"] as? String,
-                              let initials = data["initials"] as? String
-                        else {
-                            return nil
-                        }
-
-                        return Game(
-                            id: document.documentID,
-                            name: name,
-                            initials: initials,
-                            status: data["status"] as? String ?? "",
-                            hours: data["hours"] as? Int ?? 0,
-                            favorite: data["favorite"] as? Bool ?? false,
-                            lastPlayed: (data["lastPlayed"] as? Timestamp)?
-                                .dateValue()
-                        )
-                    }
+                let loadedGames = Game.fromLibrarySnapshot(snapshot)
 
                 Task { @MainActor in
-
-                    games = loadedGames.sorted {
-                        ($0.lastPlayed ?? .distantPast) >
-                        ($1.lastPlayed ?? .distantPast)
-                    }
+                    games = loadedGames
                 }
             }
     }

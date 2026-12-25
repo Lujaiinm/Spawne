@@ -34,5 +34,16 @@ enum ProfileTheme: String, CaseIterable, Identifiable {
     case aqua = "Aqua"
 
     var id: String { rawValue }
+
+    /// Shown in the picker. The raw value stays the same because it is saved in Firestore.
+    /// "Obsidian Neon" uses the equipped reward theme's accent, so it is labelled that way
+    /// to avoid confusion with the app-wide reward themes.
+    var displayName: String {
+        switch self {
+        case .obsidian: return "Match my app theme"
+        case .violet: return "Violet"
+        case .aqua: return "Aqua"
+        }
+    }
 }
 

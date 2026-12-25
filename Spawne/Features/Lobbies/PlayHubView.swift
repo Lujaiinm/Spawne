@@ -3,11 +3,13 @@ import FirebaseAuth
 import FirebaseFirestore
 
 struct PlayHubView: View {
+    var friend: FriendPlayer? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var leaving: PartyLobby?
     enum Destination {
         case gameLibrary, dailyDrop, rewards, bracket
     }
 
-    @Binding var selectedTab: Int
     @State private var activeDestination: Destination?
 
     private let service = LobbyService()
@@ -44,9 +46,10 @@ struct PlayHubView: View {
         return lobbies.first { $0.members[uid] != nil }?.id
     }
 
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var background: Color { PT.bg }
+    private var card: Color { PT.card }
+    private var accent: Color { PT.accent }
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
     private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 
@@ -63,22 +66,63 @@ struct PlayHubView: View {
 
     var body: some View {
         NavigationStack {
-            hub.navigationDestination(item: $activeDestination) { destination in
-                switch destination {
-                case .gameLibrary:
-                    DiscoverView()
-                case .dailyDrop:
-                    DailyDropView()
-                case .rewards:
-                    RewardsView()
-                case .bracket:
-                    TournamentView(selectedTab: $selectedTab)
+            if let friend {
+                friendLobby(friend)
+            } else {
+                hub.navigationDestination(item: $activeDestination) { destination in
+                    switch destination {
+                    case .gameLibrary:
+                        DiscoverView()
+                    case .dailyDrop:
+                        DailyDropView()
+                    case .rewards:
+                        RewardsView()
+                    case .bracket:
+                        TournamentView()
+                    }
                 }
             }
+        }
+        .confirmationDialog("Leave \(leaving?.name ?? "this lobby")?", isPresented: Binding(
+            get: { leaving != nil }, set: { if !$0 { leaving = nil } }
+        ), titleVisibility: .visible, presenting: leaving) { room in
+            Button("Leave lobby", role: .destructive) {
+                guard let id = room.id else { return }
+                perform {
+                    try await service.leaveLobby(id: id)
+                    if selectedLobbyID == id { selectedLobbyID = nil }
+                    mutedRoomID = nil
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { room in
+            Text(room.members.count == 1 ? "You’re the last player. Leaving closes the lobby." : "You’ll lose access to this party’s chat.")
         }
         .onChange(of: showingLobbies) { _, _ in watchMajlis() }
         .onAppear { startListening() }
         .onDisappear { stopListening() }
+    }
+
+    private func friendLobby(_ player: FriendPlayer) -> some View {
+        page {
+            HStack {
+                Text("\(player.name)’s lobby").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.frame(minWidth: 44, minHeight: 44)
+            }
+            if loading {
+                ProgressView("Finding lobby…")
+            } else if let error = lobbyError {
+                Text(error).foregroundStyle(PT.danger)
+                Button("Retry") { connectRooms(Auth.auth().currentUser?.uid) }
+            } else if let room = rooms.first(where: { $0.members[player.id] != nil }) {
+                heading(room.game, title: room.name)
+                lobbyDetail(room)
+            } else {
+                ContentUnavailableView("No current lobby", systemImage: "gamecontroller",
+                    description: Text("\(player.name) isn’t in a gaming lobby. Message them to arrange a game."))
+            }
+        }
     }
 
     private var hub: some View {
@@ -89,16 +133,16 @@ struct PlayHubView: View {
                 tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
                     activeDestination = .gameLibrary
                 }
-                tile("Daily drop", "Streak: \(dropStore.streakCount) \(dropStore.streakCount == 1 ? "day" : "days")", icon: "bolt", color: accent) {
+                tile("Daily drop", dailyDropDetail, icon: dropStore.hasPlayedToday ? "checkmark.seal" : "bolt", color: accent) {
                     activeDestination = .dailyDrop
                 }
-                tile("Rewards", "\(dropStore.points.formatted()) SP", icon: "gift", color: .orange) {
+                tile("Rewards", "\(dropStore.points.formatted()) SP · \(dropStore.streakShields) \(dropStore.streakShields == 1 ? "shield" : "shields")", icon: "gift", color: .orange) {
                     activeDestination = .rewards
                 }
             }
 
             HStack {
-                Text("This week").font(.headline)
+                Text("Competition").font(.headline)
                 Spacer()
                 Button("View bracket ›") {
                     activeDestination = .bracket
@@ -110,16 +154,16 @@ struct PlayHubView: View {
             Button {
                 activeDestination = .bracket
             } label: {
-                line("Gulf Clash Championship", "Qualifiers · Fri, 8:00 PM",
-                     icon: "trophy", trailing: "REGISTERED", color: .orange)
+                line("Tournaments", "View events, brackets and your registration",
+                     icon: "trophy", trailing: "›", color: .orange)
             }
             .buttonStyle(.plain)
 
-            Text("Recently played").font(.headline).padding(.top, 8)
+            Text("Explore games").font(.headline).padding(.top, 8)
             LazyVGrid(columns: columns, spacing: 10) {
-                recent("Valorant", hours: "42h this month", color: .pink)
-                recent("Overwatch 2", hours: "18h this month", color: .orange)
-                recent("Fortnite", hours: "11h this month", color: .purple)
+                gameTile("Valorant", color: .pink)
+                gameTile("Overwatch 2", color: .orange)
+                gameTile("Fortnite", color: .purple)
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -139,7 +183,7 @@ struct PlayHubView: View {
                         }
                     } label: {
                         Image(systemName: "arrow.left")
-                            .frame(width: 42, height: 42)
+                            .frame(width: 44, height: 44)
                             .background(card, in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -163,11 +207,21 @@ struct PlayHubView: View {
         }
     }
 
+    /// Shows at a glance whether today's Drop is still waiting.
+    private var dailyDropDetail: String {
+        let streak = "\(dropStore.streakCount)-day streak"
+        return dropStore.hasPlayedToday ? "Done today · \(streak)" : "New Drop ready · \(streak)"
+    }
+
     private var hero: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text("Ready up?").font(.largeTitle.bold())
             Text("Find a squad or settle in for a chat.")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.84))
+            if lobbyError == nil {
+                Text(loading ? "Loading lobbies" : "\(lobbies.count) gaming \(lobbies.count == 1 ? "lobby" : "lobbies") available")
+                    .font(.caption.bold())
+            }
             Button {
                 selectedLobbyID = nil
                 category = "All"
@@ -179,7 +233,7 @@ struct PlayHubView: View {
                     Text("Find a lobby")
                     Image(systemName: "arrow.right")
                 }
-                .font(.subheadline.bold()).frame(minHeight: 36)
+                .font(.subheadline.bold()).frame(minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(.white)
@@ -214,7 +268,7 @@ struct PlayHubView: View {
                 TextField("Search lobbies or games", text: $search)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }
                         .accessibilityLabel("Clear search")
                 }
             }
@@ -259,8 +313,8 @@ struct PlayHubView: View {
                 Text("Gaming").font(.headline)
                 Spacer()
                 Button { showingCreateLobby = true } label: {
-                    Image(systemName: "plus").frame(width: 44, height: 44)
-                        .background(accent.opacity(0.16), in: Circle())
+                    Label("Create lobby", systemImage: "plus").padding(.horizontal, 12).frame(minHeight: 44)
+                        .background(accent.opacity(0.16), in: Capsule())
                 }
                 .accessibilityLabel("Create lobby")
                 .disabled(joinedLobbyID != nil || busy || loading || lobbyError != nil)
@@ -270,7 +324,8 @@ struct PlayHubView: View {
             if loading {
                 ProgressView("Loading lobbies")
             } else if games.isEmpty && lobbyError == nil {
-                Text("No matching gaming lobbies.").font(.subheadline).foregroundStyle(.secondary)
+                Text(search.isEmpty && category == "All" ? "No gaming lobbies yet. Create one to start a party." : "No matching gaming lobbies. Try another game or filter.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             ForEach(games) { lobby in
                 Button {
@@ -451,19 +506,27 @@ struct PlayHubView: View {
                 .font(.footnote).foregroundStyle(.secondary)
                 .padding(.vertical, 6)
 
-            if me != nil {
+            if busy { ProgressView("Updating lobby…") }
+            if let me, let id = lobby.id, let uid {
                 lobbyControls(lobby, ready: ready)
+                PartyChat(roomID: id, uid: uid, senderName: me.name)
+                    .id(id + ":" + uid)
             } else if let joinedLobbyID {
                 Text("Leave your current lobby to join this one.").font(.footnote).foregroundStyle(.secondary)
-                Button("Return to my lobby") { selectedLobbyID = joinedLobbyID }
-                    .buttonStyle(.bordered).tint(accent)
+                if friend == nil {
+                    Button("Return to my lobby") { selectedLobbyID = joinedLobbyID }
+                        .buttonStyle(.bordered).tint(accent)
+                } else if let current = rooms.first(where: { $0.id == joinedLobbyID }) {
+                    Button("Leave \(current.name)", role: .destructive) { leaving = current }
+                        .buttonStyle(.bordered).controlSize(.large)
+                }
             } else {
                 Button(lobby.members.count >= lobby.capacity ? "Lobby full" : "Join lobby") {
                     guard let id = lobby.id else { return }
                     perform { try await service.joinLobby(id: id, playerName: playerName) }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(accent)
+                .tint(accent).foregroundStyle(background).controlSize(.large)
                 .disabled(joinedLobbyID != nil || lobby.members.count >= lobby.capacity)
             }
         }
@@ -498,12 +561,7 @@ struct PlayHubView: View {
             .accessibilityHint(ready ? "Tap to cancel your ready status." : "Let your team know you’re ready.")
 
             Button(role: .destructive) {
-                guard let id = lobby.id else { return }
-                perform {
-                    try await service.leaveLobby(id: id)
-                    if selectedLobbyID == id { selectedLobbyID = nil }
-                    mutedRoomID = nil
-                }
+                leaving = lobby
             } label: {
                 Image(systemName: "phone.down.fill")
                     .font(.title3)
@@ -564,19 +622,27 @@ struct PlayHubView: View {
             Form {
                 TextField("Lobby name", text: $name)
                 TextField("Game", text: $game)
-                TextField("Region", text: $region)
-                Picker("Category", selection: $newCategory) {
+                Picker("Region", selection: $region) {
+                    Text("Choose a region").tag("")
+                    ForEach(["Middle East", "Europe", "Asia Pacific", "Africa", "North America", "South America", "Other"], id: \.self) { Text($0) }
+                }
+                if region == "Other" { TextField("Custom region", text: $customRegion) }
+                Picker("Mode", selection: $newCategory) {
                     Text("Casual").tag("Casual")
                     Text("Competitive").tag("Competitive")
                 }
                 Stepper("Capacity: \(capacity)", value: $capacity, in: 2...12)
+                if let validationIssue {
+                    Label(validationIssue, systemImage: "info.circle").font(.footnote)
+                }
+                if busy { ProgressView("Creating lobby…") }
                 if let error = lobbyError {
                     Text(error).foregroundStyle(.secondary)
                 }
                 Button("Create and join") {
                     perform {
                         let id = try await service.createLobby(
-                            name: name, game: game, category: newCategory, region: region,
+                            name: name, game: game, category: newCategory, region: selectedRegion,
                             capacity: capacity, playerName: playerName
                         )
                         selectedLobbyID = id
@@ -587,12 +653,12 @@ struct PlayHubView: View {
                         name = ""
                         game = ""
                         region = ""
+                        customRegion = ""
                     }
                 }
-                .disabled(busy || [name, game, region].contains {
-                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                })
+                .disabled(busy || validationIssue != nil)
             }
+            .disabled(busy)
             .navigationTitle("Create lobby")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -602,6 +668,16 @@ struct PlayHubView: View {
             }
             .interactiveDismissDisabled(busy)
         }
+    }
+
+    @State private var customRegion = ""
+    private var selectedRegion: String { region == "Other" ? customRegion : region }
+    private var validationIssue: String? {
+        for (label, value) in [("lobby name", name), ("game", game), ("region", selectedRegion)] {
+            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a \(label)." }
+            if value.count > 60 { return "Keep the \(label) to 60 characters or fewer." }
+        }
+        return nil
     }
 
     private func tile(
@@ -615,7 +691,8 @@ struct PlayHubView: View {
                     .frame(width: 36, height: 36)
                     .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 Text(title).font(.caption.bold()).lineLimit(2).minimumScaleFactor(0.85)
-                Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.82))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -636,7 +713,7 @@ struct PlayHubView: View {
                 .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.bold())
-                Text(detail).font(.caption2).foregroundStyle(.secondary)
+                Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.82))
             }
             Spacer(minLength: 4)
             Text(trailing).font(.caption2.bold()).foregroundStyle(color)
@@ -646,7 +723,7 @@ struct PlayHubView: View {
         .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.08)) }
     }
 
-    private func recent(_ name: String, hours: String, color: Color) -> some View {
+    private func gameTile(_ name: String, color: Color) -> some View {
         Button {
             activeDestination = .gameLibrary
         } label: {
@@ -659,7 +736,6 @@ struct PlayHubView: View {
                                                startPoint: .topLeading, endPoint: .bottomTrailing),
                                 in: RoundedRectangle(cornerRadius: 14))
                 Text(name).font(.caption.bold())
-                Text(hours).font(.caption2).foregroundStyle(.secondary)
             }
         }
         .buttonStyle(.plain)
@@ -682,5 +758,137 @@ struct PlayHubView: View {
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// Party chat stays separate from direct messages and permanent Majlis rooms.
+private struct PartyChat: View {
+    let roomID: String
+    let uid: String
+    let senderName: String
+
+    private struct Entry: Identifiable, Sendable {
+        let id: String
+        let authorID: String
+        let author: String
+        let text: String
+    }
+    @State private var entries: [Entry] = []
+    @State private var listener: ListenerRegistration?
+    @State private var session = UUID()
+    @State private var draft = ""
+    @State private var loading = true
+    @State private var sending = false
+    @State private var readError: String?
+    @State private var sendError: String?
+
+    private var messages: CollectionReference {
+        Firestore.firestore().collection("lobbies").document(roomID).collection("messages")
+    }
+    private var trimmed: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSend: Bool {
+        !loading && readError == nil && !sending && !trimmed.isEmpty && trimmed.count <= 500
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Party chat", systemImage: "bubble.left.and.bubble.right").font(.headline)
+            if let readError {
+                Text(readError).font(.footnote).foregroundStyle(PT.danger)
+                Button("Retry chat") { listen() }.controlSize(.large).buttonStyle(.bordered)
+            } else if loading {
+                ProgressView("Connecting to chat…")
+            } else if entries.isEmpty {
+                Text("No messages yet. Say hello to your team.").font(.subheadline)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(entries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.authorID == uid ? "You" : entry.author)
+                                    .font(.footnote.bold()).foregroundStyle(PT.accent)
+                                Text(entry.text).font(.body).textSelection(.enabled)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .defaultScrollAnchor(.bottom)
+                .frame(height: 210)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Message the party", text: $draft, axis: .vertical)
+                    .lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    .disabled(sending)
+                Button { send() } label: {
+                    Group {
+                        if sending { ProgressView() }
+                        else { Image(systemName: "paperplane.fill") }
+                    }
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(PT.bg).background(PT.accent, in: Circle())
+                }
+                .accessibilityLabel("Send message").disabled(!canSend)
+            }
+            if trimmed.count > 450 {
+                Text("\(trimmed.count)/500 characters").font(.footnote)
+                    .foregroundStyle(trimmed.count > 500 ? PT.danger : Color.primary)
+            }
+            if let sendError { Text(sendError).font(.footnote).foregroundStyle(PT.danger) }
+        }
+        .padding(16).background(PT.card, in: RoundedRectangle(cornerRadius: 16))
+        .onAppear { listen() }
+        .onDisappear {
+            session = UUID()
+            listener?.remove()
+            listener = nil
+            sending = false
+        }
+    }
+
+    private func listen() {
+        listener?.remove()
+        session = UUID()
+        let token = session
+        loading = true
+        sending = false
+        readError = nil
+        entries = []
+        listener = messages.order(by: "createdAt", descending: true).limit(to: 50)
+            .addSnapshotListener { snapshot, error in
+                let rows = snapshot?.documents.reversed().compactMap { document -> Entry? in
+                    let data = document.data()
+                    guard let id = data["senderId"] as? String,
+                          let name = data["senderName"] as? String,
+                          let text = data["text"] as? String else { return nil }
+                    return Entry(id: document.documentID, authorID: id, author: name, text: text)
+                } ?? []
+                Task { @MainActor in
+                    guard session == token, Auth.auth().currentUser?.uid == uid else { return }
+                    loading = false
+                    readError = error?.localizedDescription
+                    entries = rows
+                }
+            }
+    }
+
+    private func send() {
+        guard canSend, Auth.auth().currentUser?.uid == uid else { return }
+        let token = session
+        let text = trimmed
+        sending = true
+        sendError = nil
+        Task { @MainActor in
+            defer { if session == token { sending = false } }
+            do {
+                try await messages.document().setData([
+                    "senderId": uid, "senderName": senderName, "text": text,
+                    "createdAt": FieldValue.serverTimestamp()
+                ])
+                if session == token { draft = "" }
+            } catch {
+                if session == token { sendError = error.localizedDescription }
+            }
+        }
     }
 }

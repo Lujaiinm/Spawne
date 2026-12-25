@@ -76,6 +76,13 @@ final class ChatService {
             }
     }
 
+    func fetchChat(chatId: String) async throws -> ChatThread {
+        try await chats
+            .document(chatId)
+            .getDocument()
+            .data(as: ChatThread.self, with: .estimate)
+    }
+
     // MARK: Writes
 
     func sendMessage(

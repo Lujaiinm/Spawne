@@ -1,0 +1,14 @@
+{
+  "name": "spawne-gamification-rules-tests",
+  "private": true,
+  "description": "Emulator tests for the Feature 7/8 Firestore security rules.",
+  "type": "module",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore --project demo-spawne \"node --test gamification.rules.test.mjs\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.0.0",
+    "firebase-tools": "^14.0.0"
+  }
+}

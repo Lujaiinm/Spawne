@@ -1,5 +1,7 @@
 // Sprint 3 — Feature 2: Friends. Existing callback API retained.
 import SwiftUI
+import FirebaseAuth
+import FirebaseFirestore
 
 enum SocialListFilter: String, CaseIterable {
     case friends = "Friends", requests = "Requests", discover = "Discover"
@@ -9,12 +11,14 @@ enum SocialListFilter: String, CaseIterable {
 struct FriendsListView: View {
     @Environment(\.dismiss) private var dismiss
     private let onJoin: ((String) -> Void)?
+    private let onMessage: ((String) -> Void)?
     private let showsBackButton: Bool
 
     init(onJoin: ((String) -> Void)? = nil,
-         onMessage _: ((String) -> Void)? = nil,
+         onMessage: ((String) -> Void)? = nil,
          showsBackButton: Bool = false, initialFilter: SocialListFilter = .friends) {
         self.onJoin = onJoin
+        self.onMessage = onMessage
         self.showsBackButton = showsBackButton
         _filter = State(initialValue: initialFilter)
     }
@@ -23,6 +27,16 @@ struct FriendsListView: View {
     private typealias Player = FriendPlayer
     @StateObject private var social = FriendsService()
     @State private var chatFriend: Player?
+    @State private var lobbyFriend: Player?
+    @State private var removal: Removal?
+    @State private var removingID: String?
+
+    private enum Removal: String {
+        case friend = "Remove friend"
+        case follower = "Remove follower"
+        case unfollow = "Unfollow"
+    }
+    @State private var removalPlayer: Player?
     @State private var search = ""
     @State private var filter: SocialListFilter = .friends
     @StateObject private var follow = FollowService()
@@ -36,9 +50,10 @@ struct FriendsListView: View {
     private var discoveries: [Player] {
         social.players.filter { social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing }
     }
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var background: Color { PT.bg }
+    private var card: Color { PT.card }
+    private var accent: Color { PT.accent }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFollowTab: Bool { filter == .followers || filter == .following }
     private func followPlayers(_ ids: Set<String>) -> [Player] {
@@ -82,7 +97,7 @@ struct FriendsListView: View {
                     TextField("Search players or gamertags", text: $search)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44) }
                             .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
                 }
@@ -145,6 +160,21 @@ struct FriendsListView: View {
         .fullScreenCover(item: $chatFriend) { friend in
             FriendConversation(friend: friend)
         }
+        .sheet(item: $lobbyFriend) { friend in
+            PlayHubView(friend: friend)
+        }
+        .confirmationDialog(removal?.rawValue ?? "Confirm change", isPresented: Binding(
+            get: { removal != nil }, set: { if !$0 { removal = nil } }
+        ), titleVisibility: .visible, presenting: removalPlayer) { player in
+            if let action = removal {
+                Button(action.rawValue, role: .destructive) {
+                    Task { await confirm(action, player: player) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { player in
+            Text("This changes your connection with \(player.name). Other connections will stay the same.")
+        }
         .onChange(of: follow.actionError) { _, message in
             if let message { feedback = message; follow.actionError = nil }
         }
@@ -164,6 +194,33 @@ struct FriendsListView: View {
         .alert("Social", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
             Button("OK", role: .cancel) { feedback = nil }
         } message: { Text(feedback ?? "") }
+    }
+
+    private func ask(_ action: Removal, about player: Player) {
+        removalPlayer = player
+        removal = action
+    }
+
+    private func confirm(_ action: Removal, player: Player) async {
+        guard removingID == nil else { return }
+        removingID = player.id
+        defer { removingID = nil }
+        switch action {
+        case .friend:
+            await social.change(.remove, for: player)
+        case .unfollow:
+            await follow.setFollowing(false, playerID: player.id)
+        case .follower:
+            guard follow.isReady, follow.followers.contains(player.id),
+                  let uid = Auth.auth().currentUser?.uid, uid != player.id else { return }
+            let db = Firestore.firestore()
+            let users = db.collection("users")
+            let batch = db.batch()
+            batch.deleteDocument(users.document(uid).collection("followers").document(player.id))
+            batch.deleteDocument(users.document(player.id).collection("following").document(uid))
+            do { try await batch.commit() }
+            catch { if Auth.auth().currentUser?.uid == uid { feedback = error.localizedDescription } }
+        }
     }
 
     private func filterButton(_ item: SocialListFilter, count: Int? = nil) -> some View {
@@ -188,7 +245,7 @@ struct FriendsListView: View {
             if sharingCard { ProgressView("Saving card…") }
             else {
                 Button(social.hasSharedCard ? "Refresh player card" : "Share my player card") { confirmSharing = true }
-                    .buttonStyle(.borderedProminent).tint(accent)
+                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(background).controlSize(.large)
             }
             if let shareNotice { Text(shareNotice).font(.caption).foregroundStyle(.green) }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -259,17 +316,37 @@ struct FriendsListView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(player.name).font(.subheadline.bold())
                     Text((player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle) + (player.activity.isEmpty ? "" : " · \(player.activity)"))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(.white.opacity(0.82))
+                    if follow.isReady, let status = followStatus(for: player) {
+                        Text(status)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 4)
-                if social.connections[player.id] == .friend {
+                let isFriend = canManageFriendship(with: player) && social.connections[player.id] == .friend
+                let isFollower = follow.isReady && follow.followers.contains(player.id)
+                if removingID == player.id || social.pendingPlayerIDs.contains(player.id) || follow.pending.contains(player.id) {
+                    ProgressView().frame(width: 44, height: 44)
+                } else if isFriend || isFollower {
                     Menu {
-                        Button("Remove friend", role: .destructive) { Task { await social.change(.remove, for: player) } }
+                        if isFriend {
+                            if let onMessage {
+                                Button("Message in Inbox") { onMessage(player.handle) }
+                            }
+                            if let onJoin {
+                                Button("Open Play hub") { onJoin(player.handle) }
+                            }
+                            Button("Remove friend", role: .destructive) { ask(.friend, about: player) }
+                        }
+                        if isFollower {
+                            Button("Remove follower", role: .destructive) { ask(.follower, about: player) }
+                        }
                     } label: {
                         Image(systemName: "ellipsis").foregroundStyle(.white).frame(width: 44, height: 44)
                             .background(.white.opacity(0.07), in: Circle())
                     }.accessibilityLabel("Manage \(player.name)")
-                    .disabled(social.pendingPlayerIDs.contains(player.id))
+                    .disabled(removingID != nil)
                 }
             }
             if actionSize.isAccessibilitySize {
@@ -286,8 +363,18 @@ struct FriendsListView: View {
                 .buttonStyle(.plain)
             }
         }
+        .disabled(removingID == player.id)
         .padding(12).background(card, in: RoundedRectangle(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
+    }
+
+    private func followStatus(for player: Player) -> String? {
+        switch (follow.following.contains(player.id), follow.followers.contains(player.id)) {
+        case (true, true): return "Mutual follow"
+        case (true, false): return "Following"
+        case (false, true): return "Follows you"
+        case (false, false): return nil
+        }
     }
 
     private func followButton(_ player: Player) -> some View {
@@ -295,7 +382,8 @@ struct FriendsListView: View {
         let visible = social.players.contains { $0.id == player.id }
         let title = alreadyFollowing ? "Following" : (follow.followers.contains(player.id) ? "Follow back" : "Follow")
         return Button {
-            Task { await follow.setFollowing(!alreadyFollowing, playerID: player.id) }
+            if alreadyFollowing { ask(.unfollow, about: player) }
+            else { Task { await follow.setFollowing(true, playerID: player.id) } }
         } label: {
             rowAction(title, icon: alreadyFollowing ? "checkmark" : "heart", primary: false)
         }
@@ -304,8 +392,12 @@ struct FriendsListView: View {
         .accessibilityHint(!follow.isReady ? "Follow data unavailable" : (!social.hasSharedCard && !alreadyFollowing ? "Share your card in Discover first" : ""))
     }
 
+    private func canManageFriendship(with player: Player) -> Bool {
+        social.isReady && social.players.contains { $0.id == player.id }
+    }
+
     @ViewBuilder private func actions(for player: Player) -> some View {
-        if social.players.contains(where: { $0.id == player.id }) {
+        if canManageFriendship(with: player) {
             friendAction(player)
                 .disabled(social.pendingPlayerIDs.contains(player.id))
         }
@@ -318,27 +410,26 @@ struct FriendsListView: View {
                 rowAction("Message", icon: "bubble.left")
             }
             .accessibilityLabel("Message \(player.name)")
-            if player.isPlaying, let onJoin {
-                Button { onJoin(player.handle) } label: {
-                    if actionSize.isAccessibilitySize {
-                        rowAction("Play hub", icon: "gamecontroller", primary: false)
-                    } else {
-                        Image(systemName: "gamecontroller")
-                            .font(.headline)
-                            .foregroundStyle(accent)
-                            .frame(width: 44, height: 44)
-                            .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
-                            .contentShape(Rectangle())
-                    }
+            Button { lobbyFriend = player } label: {
+                if actionSize.isAccessibilitySize {
+                    rowAction("Find lobby", icon: "gamecontroller", primary: false)
+                } else {
+                    Image(systemName: "gamecontroller")
+                        .font(.headline)
+                        .foregroundStyle(accent)
+                        .frame(width: 44, height: 44)
+                        .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Play hub")
             }
+            .accessibilityLabel("Find \(player.name)’s lobby")
         case .incoming:
             Button {
                 Task { await social.change(.accept, for: player) }
             } label: {
                 rowAction("Accept", icon: "person.crop.circle.badge.checkmark")
             }
+            .accessibilityLabel("Accept request from \(player.name)")
         case .outgoing:
             rowAction("Request sent", icon: "clock", primary: false)
                 .accessibilityLabel("Request sent")
