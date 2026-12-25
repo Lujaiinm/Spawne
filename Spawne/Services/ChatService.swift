@@ -161,6 +161,38 @@ final class ChatService {
             .updateData(["unreadCounts.\(userId)": 0])
     }
 
+    func typingEvents(in chatID: String) -> AsyncStream<[String: Date]> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+            let listener = chats.document(chatID).collection("typing")
+                .addSnapshotListener { snapshot, error in
+                    if error != nil {
+                        stream.yield([:])
+                        stream.finish()
+                        return
+                    }
+                    var events: [String: Date] = [:]
+                    for document in snapshot?.documents ?? [] {
+                        if let expiry = document.data()["expiresAt"] as? Timestamp {
+                            events[document.documentID] = expiry.dateValue()
+                        }
+                    }
+                    stream.yield(events)
+                }
+            let observation = ChatObservation(listener)
+            stream.onTermination = { _ in Task { @MainActor in observation.remove() } }
+        }
+    }
+
+    func setTyping(in chatID: String, userID: String, active: Bool) {
+        guard AuthService.shared.currentUserId == userID else { return }
+        let event = chats.document(chatID).collection("typing").document(userID)
+        if active {
+            event.setData(["expiresAt": Timestamp(date: Date().addingTimeInterval(7))]) { _ in }
+        } else {
+            event.delete { _ in }
+        }
+    }
+
     func sharedActivity(for userID: String) -> AsyncStream<PlayerActivityStatus?> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
             let listener = database.collection("spawnePlayersPublic").document(userID)

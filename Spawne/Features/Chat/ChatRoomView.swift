@@ -5,6 +5,7 @@ struct ChatRoomView: View {
     let userId: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var inbox = InboxStore.shared
 
     // MARK: Firebase states
@@ -25,6 +26,10 @@ struct ChatRoomView: View {
 
     @State private var draft: String = ""
     @FocusState private var inputFocused: Bool
+    @State private var typingEvents: [String: Date] = [:]
+    @State private var typingNames: [String] = []
+    @State private var typingIdleTask: Task<Void, Never>?
+    @State private var lastTypingPublish: ContinuousClock.Instant?
 
     private static let inviteText = "🎮 Want to squad up? Let's play!"
 
@@ -70,6 +75,15 @@ struct ChatRoomView: View {
                         .foregroundStyle(PT.danger)
                         .padding(.horizontal, 20)
                 }
+                if !typingNames.isEmpty {
+                    Text(typingLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(ChatPalette.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(1)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
+                }
                 inputBar
             }
         }
@@ -101,6 +115,21 @@ struct ChatRoomView: View {
             }
         }
         .task(id: reloadID) { await watchMessages() }
+        .task(id: chat.id) {
+            guard let chatID = chat.id else { return }
+            for await events in ChatService.shared.typingEvents(in: chatID) {
+                typingEvents = events
+            }
+            typingEvents = [:]
+        }
+        .task(id: typingEvents) { await displayActiveTypers() }
+        .onChange(of: inputFocused) { _, focused in
+            if !focused { stopTyping() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { stopTyping() }
+        }
+        .onDisappear { stopTyping() }
         .task(id: peerID) {
             activity = nil
             if let peerID {
@@ -109,6 +138,64 @@ struct ChatRoomView: View {
                 }
             }
         }
+    }
+
+    private var typingLabel: String {
+        if let name = typingNames.first, typingNames.count == 1 {
+            return "\(name) is typing…"
+        }
+        if typingNames.count == 2 {
+            return "\(typingNames[0]) and \(typingNames[1]) are typing…"
+        }
+        return "\(typingNames.count) people are typing…"
+    }
+
+    private func displayActiveTypers() async {
+        let members = chat.otherMemberIds(for: userId)
+        while !Task.isCancelled {
+            let now = Date()
+            let active = members.filter { (typingEvents[$0] ?? .distantPast) > now }
+            typingNames = active.map { chat.memberNames[$0] ?? "Player" }
+            guard let expiry = active.compactMap({ typingEvents[$0] }).min() else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private var typingDraft: Binding<String> {
+        Binding(get: { draft }, set: { text in
+            draft = text
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                stopTyping()
+            } else {
+                publishTyping()
+            }
+        })
+    }
+
+    private func publishTyping() {
+        guard let chatID = chat.id, scenePhase == .active else { return }
+        let now = ContinuousClock.now
+        if lastTypingPublish.map({ $0.duration(to: now) >= .seconds(2) }) ?? true {
+            ChatService.shared.setTyping(in: chatID, userID: userId, active: true)
+            lastTypingPublish = now
+        }
+        typingIdleTask?.cancel()
+        typingIdleTask = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            stopTyping()
+        }
+    }
+
+    private func stopTyping() {
+        typingIdleTask?.cancel()
+        typingIdleTask = nil
+        guard lastTypingPublish != nil, let chatID = chat.id else { return }
+        lastTypingPublish = nil
+        ChatService.shared.setTyping(in: chatID, userID: userId, active: false)
     }
 
     private func watchMessages() async {
@@ -152,6 +239,7 @@ struct ChatRoomView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        stopTyping()
         draft = ""
         submit(text)
     }
@@ -377,7 +465,7 @@ struct ChatRoomView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            TextField("", text: $draft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
+            TextField("", text: typingDraft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
                 .foregroundColor(.white)
                 .focused($inputFocused)
                 .submitLabel(.send)

@@ -91,3 +91,24 @@
         && request.resource.data.isRead == true;
       allow create: if request.auth != null && relatedMessage();
     }
+
+// Typing events contain only an expiry timestamp. The document ID is the typist's UID.
+    match /chats/{chatId}/typing/{typistId} {
+      function typingChatMember() {
+        return request.auth != null &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds;
+      }
+
+      function validTypingEvent() {
+        let event = request.resource.data;
+        return event.keys().hasAll(['expiresAt']) && event.keys().hasOnly(['expiresAt'])
+          && event.expiresAt is timestamp
+          && event.expiresAt > request.time
+          && event.expiresAt <= request.time + duration.value(12, 's');
+      }
+
+      allow get, list: if typingChatMember();
+      allow create, update: if typingChatMember()
+        && request.auth.uid == typistId && validTypingEvent();
+      allow delete: if typingChatMember() && request.auth.uid == typistId;
+    }
