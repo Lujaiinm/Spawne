@@ -27,9 +27,18 @@ struct AchievementsView: View {
             Achievement(
                 id: "first_pulse",
                 title: "First Pulse",
-                detail: "Complete your first Daily Drop check-in.",
+                detail: "Complete your first Daily Drop.",
                 icon: "bolt.fill",
-                progress: store.bestStreakCount > 0 ? 1 : 0,
+                // bestStreakCount also covers players who played before Sprint 4.
+                progress: (store.dropsPlayed > 0 || store.bestStreakCount > 0) ? 1 : 0,
+                goal: 1
+            ),
+            Achievement(
+                id: "perfect_drop",
+                title: "Perfect Drop",
+                detail: "Answer all three Daily Drop questions correctly.",
+                icon: "star.fill",
+                progress: min(store.perfectDrops, 1),
                 goal: 1
             ),
             Achievement(
@@ -49,12 +58,20 @@ struct AchievementsView: View {
                 goal: 12
             ),
             Achievement(
+                id: "sharp_shooter",
+                title: "Sharp Shooter",
+                detail: "Get 30 Daily Drop answers right.",
+                icon: "scope",
+                progress: min(store.totalCorrect, 30),
+                goal: 30
+            ),
+            Achievement(
                 id: "theme_collector",
                 title: "Style Collector",
-                detail: "Unlock four cosmetic themes.",
+                detail: "Buy three reward themes. The free Neon Fade theme does not count.",
                 icon: "paintpalette.fill",
-                progress: min(store.claimedRewards.count, 4),
-                goal: 4
+                progress: min(store.purchasedThemeCount, 3),
+                goal: 3
             )
         ]
     }
@@ -74,8 +91,8 @@ struct AchievementsView: View {
         }
     }
 
-    private let gold = Color(red: 0.98, green: 0.78, blue: 0.35)
-    private let mint = Color(red: 0.40, green: 0.90, blue: 0.75)
+    private var gold: Color { PT.gold }
+    private var mint: Color { PT.success }
 
     var body: some View {
         ZStack {
@@ -110,9 +127,9 @@ struct AchievementsView: View {
 
             if store.isLoading && !store.isReady {
                 ProgressView("Loading achievements…")
-                    .tint(store.theme.accentColor)
+                    .tint(PT.accent)
                     .padding(18)
-                    .background(store.theme.cardColor, in: RoundedRectangle(cornerRadius: 16))
+                    .background(PT.card, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .task { store.start() }
@@ -155,7 +172,7 @@ struct AchievementsView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [store.theme.glowColor.opacity(0.28), store.theme.cardColor],
+                        colors: [PT.glow.opacity(0.28), PT.card],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -163,7 +180,7 @@ struct AchievementsView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(store.theme.accentColor.opacity(0.35), lineWidth: 1)
+                .stroke(PT.accent.opacity(0.35), lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(unlockedCount) of \(achievements.count) achievements unlocked. Best streak \(store.bestStreakCount) \(store.bestStreakCount == 1 ? "day" : "days").")
@@ -182,7 +199,7 @@ struct AchievementsView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .frame(height: 36)
-                        .background(Capsule().fill(filter == option ? store.theme.accentColor : PT.card))
+                        .background(Capsule().fill(filter == option ? PT.accent : PT.card))
                         .overlay(
                             Capsule().stroke(
                                 filter == option ? Color.clear : PT.stroke,
@@ -199,7 +216,7 @@ struct AchievementsView: View {
     // MARK: Achievement cards
 
     private func achievementCard(_ achievement: Achievement) -> some View {
-        let tint = achievement.isUnlocked ? mint : store.theme.secondaryAccentColor
+        let tint = achievement.isUnlocked ? mint : PT.highlight
 
         return HStack(spacing: 14) {
             PTIconTile(systemName: achievement.icon, tint: tint, size: 44)

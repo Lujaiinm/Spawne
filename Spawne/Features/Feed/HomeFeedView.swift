@@ -45,10 +45,11 @@ struct HomeFeedView: View {
     @State private var showGameFilters = false
     @State private var selectedGames: Set<String> = []
 
-    private let purple = Color(red: 0.42, green: 0.17, blue: 0.85)
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let cardColor = Color(red: 0.09, green: 0.09, blue: 0.13)
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var purple: Color { PT.accent }
+    private var mint: Color { PT.highlight }
+    private var background: Color { PT.bg }
+    private var cardColor: Color { PT.card }
 
     // MARK: - Filtering
 
@@ -1132,9 +1133,9 @@ struct GameFilterSheet: View {
 
     @Environment(\.dismiss) private var dismiss
 
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let cardColor = Color(red: 0.09, green: 0.09, blue: 0.13)
+    private var mint: Color { PT.highlight }
+    private var background: Color { PT.bg }
+    private var cardColor: Color { PT.card }
 
     var body: some View {
         NavigationStack {
@@ -1255,8 +1256,8 @@ struct EditPostSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
+    private var mint: Color { PT.highlight }
+    private var background: Color { PT.bg }
 
     init(
         post: FeedPost,
@@ -1509,8 +1510,8 @@ struct CommentsSheet: View {
     @State private var isSending = false
     @State private var errorMessage: String?
 
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
+    private var background: Color { PT.bg }
+    private var mint: Color { PT.highlight }
 
     init(
         post: FeedPost,

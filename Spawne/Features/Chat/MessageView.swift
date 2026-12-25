@@ -2,16 +2,17 @@ import SwiftUI
 import FirebaseFirestore
 
 enum ChatPalette {
-    static let background = Color(chatHex: 0x08090D)
-    static let card = Color(chatHex: 0x13141B)
-    static let field = Color(chatHex: 0x101118)
+    // Surfaces and accents follow the equipped reward theme (Sprint 4 global theme fix).
+    static var background: Color { PT.bg }
+    static var card: Color { PT.card }
+    static var field: Color { PT.field }
     static let chip = Color(chatHex: 0x2A2B35)
     static let border = Color(chatHex: 0x23242E)
     static let divider = Color(chatHex: 0x1C1D26)
-    static let violet = Color(chatHex: 0x6C2BD9)
+    static var violet: Color { PT.accent }
     static let accentText = Color(chatHex: 0x8B7BFF)
     static let blue = Color(chatHex: 0x5B9DFF)
-    static let mint = Color(chatHex: 0x00F5D4)
+    static var mint: Color { PT.highlight }
     static let muted = Color(chatHex: 0x8A8D9B)
 
     private static let friendAccents: [String: UInt32] = [

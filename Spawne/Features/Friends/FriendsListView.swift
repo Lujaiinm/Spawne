@@ -36,9 +36,10 @@ struct FriendsListView: View {
     private var discoveries: [Player] {
         social.players.filter { social.connections[$0.id] == nil || social.connections[$0.id] == .outgoing }
     }
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var background: Color { PT.bg }
+    private var card: Color { PT.card }
+    private var accent: Color { PT.accent }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isFollowTab: Bool { filter == .followers || filter == .following }
     private func followPlayers(_ ids: Set<String>) -> [Player] {

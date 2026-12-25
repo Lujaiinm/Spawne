@@ -38,9 +38,10 @@ struct PlayHubView: View {
         return lobbies.first { $0.members[uid] != nil }?.id
     }
 
-    private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
-    private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
-    private let accent = Color(red: 0.43, green: 0.66, blue: 1)
+    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    private var background: Color { PT.bg }
+    private var card: Color { PT.card }
+    private var accent: Color { PT.accent }
     private let columns = [GridItem(.flexible()), GridItem(.flexible())]
     private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 
@@ -101,10 +102,10 @@ struct PlayHubView: View {
                     selectedLobbyID = nil
                     showingLobbies = true
                 }
-                tile("Daily drop", "Streak: \(dropStore.streakCount) \(dropStore.streakCount == 1 ? "day" : "days")", icon: "bolt", color: accent) {
+                tile("Daily drop", dailyDropDetail, icon: dropStore.hasPlayedToday ? "checkmark.seal" : "bolt", color: accent) {
                     activeDestination = .dailyDrop
                 }
-                tile("Rewards", "\(dropStore.points.formatted()) SP", icon: "gift", color: .orange) {
+                tile("Rewards", "\(dropStore.points.formatted()) SP · \(dropStore.streakShields) \(dropStore.streakShields == 1 ? "shield" : "shields")", icon: "gift", color: .orange) {
                     activeDestination = .rewards
                 }
             }
@@ -173,6 +174,12 @@ struct PlayHubView: View {
             }
             .sheet(isPresented: $showingCreateLobby) { createLobbyForm }
         }
+    }
+
+    /// Shows at a glance whether today's Drop is still waiting.
+    private var dailyDropDetail: String {
+        let streak = "\(dropStore.streakCount)-day streak"
+        return dropStore.hasPlayedToday ? "Done today · \(streak)" : "New Drop ready · \(streak)"
     }
 
     private var hero: some View {

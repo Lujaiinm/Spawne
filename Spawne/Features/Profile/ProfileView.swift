@@ -210,7 +210,7 @@ struct ProfileView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
                                 .background(profile.theme.tint, in: Circle())
-                                .overlay { Circle().strokeBorder(dropStore.theme.cardColor, lineWidth: 2) }
+                                .overlay { Circle().strokeBorder(PT.card, lineWidth: 2) }
                                 .offset(x: 3, y: 3)
                         }
                     }
@@ -661,9 +661,9 @@ struct EditProfileView: View {
                             PTField(label: "Location", text: $draft.location)
                             privateRow
 
-                            Picker("Card theme", selection: $draft.theme) {
+                            Picker("Player card accent", selection: $draft.theme) {
                                 ForEach(ProfileTheme.allCases) { theme in
-                                    Text(theme.rawValue).tag(theme)
+                                    Text(theme.displayName).tag(theme)
                                 }
                             }
                             .tint(draft.theme.tint)
