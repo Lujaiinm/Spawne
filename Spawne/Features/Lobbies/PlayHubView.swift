@@ -229,15 +229,20 @@ struct PlayHubView: View {
                 search = ""
                 showingLobbies = true
             } label: {
-                HStack {
+                HStack(spacing: 6) {
                     Text("Find a lobby")
                     Image(systemName: "arrow.right")
+                        .font(.caption.bold())
                 }
-                .font(.subheadline.bold()).frame(minHeight: 44)
+                .font(.footnote.bold())
+                .foregroundStyle(background)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.white, in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.white)
-            .foregroundStyle(background)
+            .buttonStyle(.plain)
             .accessibilityHint("Browse all gaming and Majlis rooms")
         }
         .padding(18)
