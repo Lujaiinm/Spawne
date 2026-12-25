@@ -1,0 +1,38 @@
+// Add inside match /databases/{database}/documents alongside follow.rules.fragment.
+// Keep existing lobby rules. Verify they protect the party roster and room slots.
+// Check for broader recursive grants before deploying the combined rules.
+
+match /lobbies/{roomId}/messages/{messageId} {
+  function inParty() {
+    let room = get(/databases/$(database)/documents/lobbies/$(roomId)).data;
+    return request.auth != null && room.kind == 'party'
+      && request.auth.uid in room.members
+      && get(/databases/$(database)/documents/users/$(request.auth.uid)/spawneRoomSlots/party).data.roomId == roomId;
+  }
+
+  function validPartyMessage() {
+    let msg = request.resource.data;
+    let room = get(/databases/$(database)/documents/lobbies/$(roomId)).data;
+    return msg.keys().hasOnly(['senderId', 'senderName', 'text', 'createdAt'])
+      && msg.senderId == request.auth.uid
+      && msg.senderName == room.members[request.auth.uid].name
+      && msg.text is string && msg.text.size() > 0 && msg.text.size() <= 500
+      && msg.text.matches('(?s).*\\S.*')
+      && msg.createdAt == request.time;
+  }
+
+  allow get: if inParty();
+  allow list: if inParty() && request.query.limit <= 50;
+  allow create: if inParty() && validPartyMessage();
+}
+
+// The person being followed may remove that relationship in a paired batch.
+// Follow creation and voluntary unfollow keep their existing rules.
+match /users/{target}/followers/{follower} {
+  allow delete: if request.auth != null && request.auth.uid == target && target != follower
+    && !existsAfter(/databases/$(database)/documents/users/$(follower)/following/$(target));
+}
+match /users/{follower}/following/{target} {
+  allow delete: if request.auth != null && request.auth.uid == target && target != follower
+    && !existsAfter(/databases/$(database)/documents/users/$(target)/followers/$(follower));
+}
