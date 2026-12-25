@@ -199,7 +199,7 @@ struct ActivityStatusView: View {
                     Image(systemName: "info.circle")
                         .foregroundColor(mint)
 
-                    Text("Your activity status lets your friends know when you're available to play.")
+                    Text("People who can find your shared player card can see this status in chat.")
                         .font(.caption)
                         .foregroundColor(.gray)
 
@@ -305,13 +305,28 @@ struct ActivityStatusView: View {
         }
 
         do {
-            try await Firestore.firestore()
-                .collection("users")
-                .document(uid)
-                .setData([
-                    "status": status.rawValue,
-                    "statusUpdatedAt": FieldValue.serverTimestamp()
-                ], merge: true)
+            let database = Firestore.firestore()
+            let user = database.collection("users").document(uid)
+            let card = database.collection("spawnePlayersPublic").document(uid)
+            let activity = status.rawValue
+            let isPlaying = status == .inGame
+            _ = try await database.runTransaction { transaction, errorPointer in
+                do {
+                    let profile = try transaction.getDocument(user)
+                    let sharedCard = try transaction.getDocument(card)
+                    transaction.setData([
+                        "status": activity,
+                        "statusUpdatedAt": FieldValue.serverTimestamp()
+                    ], forDocument: user, merge: true)
+                    if sharedCard.exists && profile.data()?["isPrivate"] as? Bool != true {
+                        transaction.updateData(["activity": activity, "isPlaying": isPlaying], forDocument: card)
+                    }
+                    return nil
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                    return nil
+                }
+            }
 
             withAnimation(.easeInOut(duration: 0.2)) {
                 selectedStatus = status

@@ -177,10 +177,12 @@ final class FriendsService: ObservableObject {
                     ])
                 }
                 let identity = PlayerIdentity(uid: uid, fields: fields)
-                let playing = fields["isPlaying"] as? Bool ?? (fields["status"] as? String == "playing")
+                let status = (fields["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:))
+                let activity = status?.rawValue ?? (fields["activity"] as? String ?? "")
+                let playing = status.map { $0 == .inGame } ?? (fields["isPlaying"] as? Bool ?? false)
                 let cardFields: [String: Any] = [
                     "name": identity.name, "handle": identity.handle,
-                    "activity": String((fields["activity"] as? String ?? "").prefix(80)),
+                    "activity": String(activity.prefix(80)),
                     "isPlaying": playing
                 ]
                 transaction.setData(cardFields, forDocument: card, merge: true)

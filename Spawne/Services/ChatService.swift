@@ -22,7 +22,28 @@ final class ChatService {
 
     // MARK: Real-time listeners
 
-    func listenToChats(
+    func conversations(for userId: String) -> AsyncStream<Result<[ChatThread], Error>> {
+        updates { listenToChats(userId: userId, onChange: $0, onError: $1) }
+    }
+
+    func messages(in chatId: String) -> AsyncStream<Result<[ChatMessage], Error>> {
+        updates { listenToMessages(chatId: chatId, onChange: $0, onError: $1) }
+    }
+
+    private func updates<Value>(
+        _ subscribe: (@escaping (Value) -> Void, @escaping (Error) -> Void) -> ListenerRegistration
+    ) -> AsyncStream<Result<Value, Error>> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+            let registration = subscribe({ stream.yield(.success($0)) }, { error in
+                stream.yield(.failure(error))
+                stream.finish()
+            })
+            let observation = ChatObservation(registration)
+            stream.onTermination = { _ in Task { @MainActor in observation.remove() } }
+        }
+    }
+
+    private func listenToChats(
         userId: String,
         onChange: @escaping ([ChatThread]) -> Void,
         onError: @escaping (Error) -> Void
@@ -50,7 +71,7 @@ final class ChatService {
             }
     }
 
-    func listenToMessages(
+    private func listenToMessages(
         chatId: String,
         onChange: @escaping ([ChatMessage]) -> Void,
         onError: @escaping (Error) -> Void
@@ -140,16 +161,20 @@ final class ChatService {
             .updateData(["unreadCounts.\(userId)": 0])
     }
 
-    // Reads the status saved by the activity status screen (users/{userId}.status)
-    func fetchPresence(userId: String) async -> PresenceState {
-        let document = try? await database
-            .collection("users")
-            .document(userId)
-            .getDocument()
-
-        let status = document?.data()?["status"] as? String
-
-        return status.flatMap(PresenceState.init(rawValue:)) ?? .offline
+    func sharedActivity(for userID: String) -> AsyncStream<PlayerActivityStatus?> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+            let listener = database.collection("spawnePlayersPublic").document(userID)
+                .addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
+                    if error != nil {
+                        stream.yield(nil)
+                        return
+                    }
+                    guard let snapshot, !snapshot.metadata.isFromCache else { return }
+                    stream.yield((snapshot.data()?["activity"] as? String).flatMap(PlayerActivityStatus.init(rawValue:)))
+                }
+            let observation = ChatObservation(listener)
+            stream.onTermination = { _ in Task { @MainActor in observation.remove() } }
+        }
     }
 
     // MARK: Start a conversation
@@ -165,19 +190,32 @@ final class ChatService {
     }
 
     func sharePlayerCard(userId: String) async throws {
-        let profile = try await ProfileAndTournamentService.shared.loadProfile()
-        let name = profile.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !profile.isPrivate else {
-            throw ChatStartError.publicProfileRequired
-        }
+        let user = database.collection("users").document(userId)
         let directory = database.collection("spawnePlayersPublic").document(userId)
-        guard !(try await directory.getDocument()).exists else { return }
-        try await directory.setData([
-            "name": String(name.prefix(100)),
-            "handle": String(profile.gamertag.prefix(100)),
-            "activity": "",
-            "isPlaying": false
-        ])
+        _ = try await database.runTransaction { transaction, errorPointer in
+            do {
+                let fields = try transaction.getDocument(user).data() ?? [:]
+                let identity = PlayerIdentity(uid: userId, fields: fields)
+                guard fields["isPrivate"] as? Bool != true,
+                      let name = (fields["displayName"] ?? fields["username"]) as? String,
+                      !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ChatStartError.publicProfileRequired
+                }
+                if try !transaction.getDocument(directory).exists {
+                    let activity = fields["status"] as? String ?? ""
+                    transaction.setData([
+                        "name": identity.name,
+                        "handle": identity.handle,
+                        "activity": activity,
+                        "isPlaying": activity == PlayerActivityStatus.inGame.rawValue
+                    ], forDocument: directory)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
     }
 
     func startChat(userId: String, players: [ChatMember], groupName: String?) async throws -> ChatThread {
@@ -240,4 +278,15 @@ private enum ChatStartError: LocalizedError {
         case .publicProfileRequired: "Add a display name and turn off Private profile before sharing your player card."
         }
     }
+}
+
+@MainActor
+private final class ChatObservation {
+    private let registration: ListenerRegistration
+
+    init(_ registration: ListenerRegistration) {
+        self.registration = registration
+    }
+
+    func remove() { registration.remove() }
 }

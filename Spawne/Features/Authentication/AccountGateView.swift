@@ -26,6 +26,7 @@ struct AccountGateView: View {
                 Task { @MainActor in
                     guard listener != nil, Auth.auth().currentUser?.uid == nextUserID else { return }
                     if userID != nextUserID {
+                        InboxStore.shared.stop()
                         DropStore.shared.endAccountSession()
                         userID = nextUserID
                     }

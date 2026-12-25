@@ -27,6 +27,7 @@ struct ChatComposerView: View {
     @State private var isWorking = false
     @State private var sharedCard = false
     @State private var error: String?
+    @State private var loadFailed = false
 
     private var visiblePlayers: [ChatMember] {
         players.filter { $0.matches(query) }
@@ -36,12 +37,20 @@ struct ChatComposerView: View {
         NavigationStack {
             List {
                 if mode.isGroup {
-                    TextField("Group name", text: $name)
+                    Section {
+                        TextField("Group name", text: $name)
+                            .textInputAutocapitalization(.words)
+                            .onChange(of: name) { _, text in
+                                if text.count > 80 { name = String(text.prefix(80)) }
+                            }
+                    } header: {
+                        Text("Group details")
+                    }
                 }
                 Section {
                     if isLoading {
                         ProgressView("Loading players")
-                    } else if visiblePlayers.isEmpty {
+                    } else if visiblePlayers.isEmpty && !loadFailed {
                         Text(players.isEmpty
                              ? "No other player cards are available yet."
                              : "No players match this search.")
@@ -72,16 +81,20 @@ struct ChatComposerView: View {
                                     Image(systemName: selected.contains(player.id) ? "checkmark.circle.fill" : "circle")
                                 }
                             }
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected.contains(player.id) ? .isSelected : [])
                     }
                 } header: {
-                    Text(mode.isGroup ? "Choose 2–7 players" : "Choose a player")
+                    Text(mode.isGroup ? "Choose 2–7 players · \(selected.count) selected" : "Choose a player")
                 }
                 if let error {
                     Text(error).foregroundStyle(.red)
-                    Button("Reload players") { Task { await load() } }
+                    if loadFailed {
+                        Button("Retry loading players") { Task { await load() } }
+                    }
                 }
                 Section {
                     Button(sharedCard ? "Player card shared" : "Share my player card") {
@@ -92,6 +105,8 @@ struct ChatComposerView: View {
                     Text("Sharing your display name and gamertag lets other signed-in players find you here.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background { PTBackground() }
             .searchable(text: $query, prompt: "Search names or gamertags")
             .disabled(isWorking)
             .navigationTitle(mode.title)
@@ -119,13 +134,15 @@ struct ChatComposerView: View {
 
     private func load() async {
         isLoading = true
+        loadFailed = false
         defer { isLoading = false }
         error = nil
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
             players = try await ChatService.shared.listPlayers(excluding: uid)
         } catch {
-            self.error = error.localizedDescription
+            loadFailed = true
+            self.error = error.friendlyDescription(action: "load players")
         }
     }
 

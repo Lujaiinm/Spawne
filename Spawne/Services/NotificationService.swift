@@ -24,84 +24,60 @@ final class NotificationService {
 
     // MARK: Real-time listener
 
-    // `added` holds only notifications that arrived from the server since the last update
-    func listenToNotifications(
+    func listen(
         userId: String,
-        onChange: @escaping (_ items: [NotificationItem], _ added: [NotificationItem]) -> Void,
+        unreadOnly: Bool,
+        onChange: @escaping ([NotificationItem], Bool) -> Void,
         onError: @escaping (Error) -> Void
     ) -> ListenerRegistration {
+        let collection = notifications(for: userId)
+        let query = unreadOnly
+            ? collection.whereField("isRead", isEqualTo: false)
+            : collection.order(by: "createdAt", descending: true).limit(to: 50)
 
-        notifications(for: userId)
-            .order(by: "createdAt", descending: true)
-            .limit(to: 50)
-            .addSnapshotListener { snapshot, error in
-
-                if let error {
-                    Task { @MainActor in onError(error) }
-                    return
-                }
-
-                guard let snapshot else {
-                    return
-                }
-
-                let items = snapshot.documents.compactMap { document in
-                    try? document.data(as: NotificationItem.self, with: .estimate)
-                }
-
-                let added = snapshot.documentChanges
-                    .filter { $0.type == .added && !$0.document.metadata.hasPendingWrites }
-                    .compactMap { try? $0.document.data(as: NotificationItem.self, with: .estimate) }
-
-                Task { @MainActor in onChange(items, added) }
+        return query.addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
+            if let error {
+                Task { @MainActor in onError(error) }
+                return
             }
+            guard let snapshot else { return }
+            let items = snapshot.documents.compactMap {
+                try? $0.data(as: NotificationItem.self, with: .estimate)
+            }
+            let isServer = !snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites
+            Task { @MainActor in onChange(items, isServer) }
+        }
     }
 
     // MARK: Writes
 
     func markAsRead(_ item: NotificationItem, userId: String) async throws {
-        guard let id = item.id, !item.isRead else {
-            return
-        }
-
-        try await notifications(for: userId)
-            .document(id)
-            .updateData(["isRead": true])
+        guard let id = item.id, !item.isRead else { return }
+        try await notifications(for: userId).document(id).updateData(["isRead": true])
     }
 
     func markChatNotificationsAsRead(chatId: String, userId: String) async throws {
         let unread = try await notifications(for: userId)
             .whereField("chatId", isEqualTo: chatId)
-            .whereField("isRead", isEqualTo: false)
-            .getDocuments()
-
-        guard !unread.documents.isEmpty else {
-            return
-        }
-
-        let batch = database.batch()
-
-        for document in unread.documents {
-            batch.updateData(["isRead": true], forDocument: document.reference)
-        }
-
-        try await batch.commit()
+            .getDocuments(source: .server)
+        try await markRead(unread.documents.filter { ($0.data()["isRead"] as? Bool) != true })
     }
 
-    func markAllAsRead(_ items: [NotificationItem], userId: String) async throws {
-        let unreadIds = items.filter { !$0.isRead }.compactMap(\.id)
+    func markAllAsRead(userId: String) async throws {
+        let unread = try await notifications(for: userId)
+            .whereField("isRead", isEqualTo: false)
+            .getDocuments(source: .server)
+        try await markRead(unread.documents)
+    }
 
-        guard !unreadIds.isEmpty else {
-            return
+    private func markRead(_ documents: [QueryDocumentSnapshot]) async throws {
+        for offset in stride(from: 0, to: documents.count, by: 400) {
+            let batch = database.batch()
+            for document in documents.dropFirst(offset).prefix(400) {
+                batch.updateData(["isRead": true], forDocument: document.reference)
+            }
+            try await batch.commit()
         }
-
-        let batch = database.batch()
-
-        for id in unreadIds {
-            batch.updateData(["isRead": true], forDocument: notifications(for: userId).document(id))
-        }
-
-        try await batch.commit()
     }
 
     // Added to the sender's batch so the alert is saved with the message.

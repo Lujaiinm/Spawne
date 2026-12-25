@@ -42,6 +42,7 @@ struct ToastData: Identifiable, Equatable {
     var title: String
     var message: String
     var chatId: String? = nil
+    var notificationID: String? = nil
 
     static func == (lhs: ToastData, rhs: ToastData) -> Bool {
         return lhs.id == rhs.id

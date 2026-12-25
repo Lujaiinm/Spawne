@@ -31,93 +31,135 @@ extension Error {
 
 @MainActor
 final class InboxStore: ObservableObject {
-
     static let shared = InboxStore()
 
-    @Published private(set) var unreadNotifications = 0
+    @Published private(set) var history: [NotificationItem] = []
+    @Published private(set) var unread: [NotificationItem] = []
+    @Published private(set) var isLoading = true
+    @Published private(set) var markingAllRead = false
     @Published private(set) var errorMessage = ""
     @Published var toast: ToastData?
     @Published var pendingChatId: String?
 
+    var unreadNotifications: Int { unread.count }
     var activeChatId: String?
 
-    private var listener: ListenerRegistration?
-    private var isStarting = false
-    private var hasLoaded = false
+    private var userID: String?
+    private var historyListener: ListenerRegistration?
+    private var unreadListener: ListenerRegistration?
+    private var generation = UUID()
+    private var serverUnreadIDs: Set<String>?
 
     private init() {}
 
     func start() {
-        guard listener == nil, !isStarting else {
-            return
-        }
+        guard let id = AuthService.shared.currentUserId else { return }
+        if userID != id { stop() }
+        guard historyListener == nil, unreadListener == nil else { return }
+        userID = id
+        let session = generation
 
-        isStarting = true
+        historyListener = NotificationService.shared.listen(userId: id, unreadOnly: false) { [weak self] items, _ in
+            guard let self, self.isCurrent(session) else { return }
+            self.history = items
+            self.isLoading = false
+        } onError: { [weak self] error in self?.fail(error, session: session) }
 
-        Task {
-            defer { isStarting = false }
-
-            do {
-                let userId = try await AuthService.shared.signInIfNeeded()
-                listen(userId: userId)
-            } catch {
-                errorMessage = error.friendlyDescription(action: "load notifications")
-            }
-        }
+        unreadListener = NotificationService.shared.listen(userId: id, unreadOnly: true) { [weak self] items, isServer in
+            guard let self, self.isCurrent(session) else { return }
+            self.updateUnread(items, isServer: isServer)
+        } onError: { [weak self] error in self?.fail(error, session: session) }
     }
 
     func retry() {
-        stop()
+        disconnect()
+        errorMessage = ""
+        isLoading = history.isEmpty
         start()
     }
 
     func stop() {
-        listener?.remove()
-        listener = nil
-        hasLoaded = false
-        unreadNotifications = 0
+        disconnect()
+        userID = nil
+        history = []
+        unread = []
         errorMessage = ""
+        isLoading = true
+        markingAllRead = false
+        toast = nil
+        pendingChatId = nil
+        activeChatId = nil
+    }
+
+    func markAllRead() async {
+        guard let userID, isCurrent(generation), !markingAllRead else { return }
+        markingAllRead = true
+        let session = generation
+        defer { if isCurrent(session) { markingAllRead = false } }
+        do {
+            try await NotificationService.shared.markAllAsRead(userId: userID)
+        } catch {
+            if isCurrent(session) { errorMessage = error.friendlyDescription(action: "mark notifications as read") }
+        }
+    }
+
+    func open(_ item: NotificationItem) {
+        guard let userID, isCurrent(generation) else { return }
+        if let chatId = item.chatId { pendingChatId = chatId }
+        let session = generation
+        Task {
+            do {
+                try await NotificationService.shared.markAsRead(item, userId: userID)
+            } catch {
+                if isCurrent(session) { errorMessage = error.friendlyDescription(action: "mark this notification as read") }
+            }
+        }
     }
 
     func open(_ data: ToastData) {
-        if let chatId = data.chatId {
+        if let item = unread.first(where: { $0.id == data.notificationID }) {
+            open(item)
+        } else if let chatId = data.chatId {
             pendingChatId = chatId
         }
     }
 
-    private func listen(userId: String) {
-        listener?.remove()
-        hasLoaded = false
-
-        listener = NotificationService.shared.listenToNotifications(userId: userId) { [weak self] items, added in
-            guard let self else {
-                return
-            }
-
-            self.errorMessage = ""
-            self.unreadNotifications = items.filter { !$0.isRead }.count
-
-            // The first update holds existing notifications, so only toast later ones.
-            // Messages for the chat that is already open are not toasted.
-            if self.hasLoaded,
-               let newest = added.first(where: { $0.chatId == nil || $0.chatId != self.activeChatId }) {
-                self.toast = ToastData(
-                    style: newest.category.style,
-                    title: newest.title,
-                    message: newest.body,
-                    chatId: newest.chatId
-                )
-            }
-
-            self.hasLoaded = true
-        } onError: { [weak self] error in
-            guard let self else {
-                return
-            }
-
-            self.errorMessage = error.friendlyDescription(action: "load notifications")
-            self.listener?.remove()
-            self.listener = nil
+    private func updateUnread(_ items: [NotificationItem], isServer: Bool) {
+        unread = items.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+        let ids = Set(unread.compactMap(\.id))
+        if let displayedID = toast?.notificationID, !ids.contains(displayedID) {
+            toast = nil
         }
+        guard isServer else { return }
+        if let previous = serverUnreadIDs,
+           let newest = unread.first(where: { item in
+               guard let id = item.id, !previous.contains(id) else { return false }
+               return item.chatId == nil || item.chatId != activeChatId
+           }) {
+            toast = ToastData(style: newest.category.style, title: newest.title, message: newest.body,
+                              chatId: newest.chatId, notificationID: newest.id)
+        }
+        serverUnreadIDs = ids
+    }
+
+    private func isCurrent(_ session: UUID) -> Bool {
+        generation == session && userID != nil && userID == AuthService.shared.currentUserId
+    }
+
+    private func fail(_ error: Error, session: UUID) {
+        guard isCurrent(session) else { return }
+        disconnect()
+        isLoading = false
+        errorMessage = error.friendlyDescription(action: "load notifications")
+    }
+
+    private func disconnect() {
+        generation = UUID()
+        historyListener?.remove()
+        unreadListener?.remove()
+        historyListener = nil
+        unreadListener = nil
+        serverUnreadIDs = nil
+        markingAllRead = false
     }
 }

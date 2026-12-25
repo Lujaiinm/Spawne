@@ -6,6 +6,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
+    @State private var requestedChatID: String?
     @State private var activeDestination: PlayHubView.Destination?
 
     private var homeTab: some View {
@@ -41,7 +42,7 @@ struct ContentView: View {
     }
 
     private var inboxTab: some View {
-        MessagesView(requestedHandle: $requestedChatHandle)
+        MessagesView(requestedHandle: $requestedChatHandle, requestedChatID: $requestedChatID)
             .tabItem {
                 Label("Inbox", systemImage: "bubble.left")
             }
@@ -52,7 +53,7 @@ struct ContentView: View {
     private var profileTab: some View {
         ProfileView()
             .tabItem {
-                Label("Profile", systemImage: "line.3.horizontal")
+                Label("Profile", systemImage: "person.crop.circle")
             }
             .tag(4)
     }
@@ -74,9 +75,10 @@ struct ContentView: View {
                 inbox.open(data)
             }
             .onChange(of: inbox.pendingChatId) { _, chatId in
-                if chatId != nil {
-                    selectedTab = 3
-                }
+                guard let chatId else { return }
+                selectedTab = 3
+                requestedChatID = chatId
+                inbox.pendingChatId = nil
             }
     }
 

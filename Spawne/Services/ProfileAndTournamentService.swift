@@ -28,7 +28,26 @@ final class ProfileAndTournamentService {
         ]
         if let avatarURL { fields["avatarURL"] = avatarURL }
         if let bannerURL { fields["bannerURL"] = bannerURL }
-        try await db.collection("users").document(uid).setData(fields, merge: true)
+        let user = db.collection("users").document(uid)
+        if !profile.isPrivate {
+            try await user.setData(fields, merge: true)
+            return
+        }
+
+        let card = db.collection("spawnePlayersPublic").document(uid)
+        _ = try await db.runTransaction { [fields] transaction, errorPointer in
+            do {
+                let activity = try transaction.getDocument(card).data()?["activity"] as? String
+                transaction.setData(fields, forDocument: user, merge: true)
+                if activity.flatMap(PlayerActivityStatus.init(rawValue:)) != nil {
+                    transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
     }
 
     func loadTournaments() async throws -> [TournamentModel] {
