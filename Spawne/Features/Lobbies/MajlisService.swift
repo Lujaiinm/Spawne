@@ -86,12 +86,12 @@ struct MajlisService {
         let room = db.collection("lobbies").document(roomID)
         let slot = majlisSlot(for: uid)
 
-        let trimmed = playerName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = trimmed.isEmpty ? "Player \(uid.prefix(5))" : trimmed
+        let user = db.collection("users").document(uid)
 
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let activeSlot = try transaction.getDocument(slot)
+                let name = try PlayerIdentity.read(transaction, user: user, fallback: playerName)
 
                 if activeSlot.exists,
                    activeSlot.data()?["roomId"] as? String != roomID {

@@ -11,6 +11,11 @@ struct PlayHubView: View {
     @State private var activeDestination: Destination?
 
     private let service = LobbyService()
+    private enum BrowserTab: String, CaseIterable { case all = "All", gaming = "Gaming", majlis = "Majlis" }
+    @State private var browserTab: BrowserTab = .all
+    @State private var communityRooms: [MajlisRoom] = []
+    @State private var communityListener: ListenerRegistration?
+    @State private var communityError: String?
     @State private var rooms: [PartyLobby] = []
     @State private var uid: String?
     @State private var authHandle: AuthStateDidChangeListenerHandle?
@@ -42,16 +47,18 @@ struct PlayHubView: View {
     private let background = Color(red: 0.035, green: 0.035, blue: 0.05)
     private let card = Color(red: 0.075, green: 0.075, blue: 0.10)
     private let accent = Color(red: 0.43, green: 0.66, blue: 1)
-    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
     private let setupPhoto = URL(string: "https://images.unsplash.com/photo-1696710257827-75e2e5954059?fit=crop&w=900&q=82")
 
     private var filteredLobbies: [PartyLobby] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return lobbies.filter { lobby in
-            (category == "All" || lobby.category == category) &&
+        let matches = lobbies.filter { lobby in
+            (browserTab != .gaming || category == "All" || lobby.category == category) &&
             (query.isEmpty || "\(lobby.name) \(lobby.game) \(lobby.region)"
                 .localizedCaseInsensitiveContains(query))
         }
+        guard let joinedLobbyID, let current = matches.first(where: { $0.id == joinedLobbyID }) else { return matches }
+        return [current] + matches.filter { $0.id != joinedLobbyID }
     }
 
     var body: some View {
@@ -69,6 +76,7 @@ struct PlayHubView: View {
                 }
             }
         }
+        .onChange(of: showingLobbies) { _, _ in watchMajlis() }
         .onAppear { startListening() }
         .onDisappear { stopListening() }
     }
@@ -77,30 +85,9 @@ struct PlayHubView: View {
         page {
             hero
 
-            NavigationLink {
-                MajlisLobbyView()
-            } label: {
-                HStack {
-                    Image(systemName: "person.2").foregroundStyle(.purple)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Enter the Gaming Majlis").font(.subheadline.bold())
-                        Text("Browse community rooms and join the chat")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(14)
-                .background(.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 15))
-            }
-            .buttonStyle(.plain)
-
             LazyVGrid(columns: columns, spacing: 10) {
                 tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
                     activeDestination = .gameLibrary
-                }
-                tile("Find a lobby", loading ? "Loading lobbies" : "\(lobbies.count) available", icon: "person.2", color: .cyan) {
-                    selectedLobbyID = nil
-                    showingLobbies = true
                 }
                 tile("Daily drop", "Streak: \(dropStore.streakCount) \(dropStore.streakCount == 1 ? "day" : "days")", icon: "bolt", color: accent) {
                     activeDestination = .dailyDrop
@@ -129,9 +116,11 @@ struct PlayHubView: View {
             .buttonStyle(.plain)
 
             Text("Recently played").font(.headline).padding(.top, 8)
-            recent("Valorant", hours: "42h this month", color: .pink)
-            recent("Overwatch 2", hours: "18h this month", color: .orange)
-            recent("Fortnite", hours: "11h this month", color: .purple)
+            LazyVGrid(columns: columns, spacing: 10) {
+                recent("Valorant", hours: "42h this month", color: .pink)
+                recent("Overwatch 2", hours: "18h this month", color: .orange)
+                recent("Fortnite", hours: "11h this month", color: .purple)
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             heading("YOUR GAMING HUB", title: "Play")
@@ -156,13 +145,11 @@ struct PlayHubView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Back")
 
-                    heading(
-                        selectedLobby.map { "\($0.name) · \($0.game)".uppercased() } ?? "PLAY HUB",
-                        title: "Find a lobby"
-                    )
+                    heading(selectedLobby.map { "\($0.game) · \($0.category)".uppercased() } ?? "PLAY HUB",
+                            title: selectedLobby?.name ?? "Find a lobby")
                 }
 
-                if let error = lobbyError {
+                if let error = lobbyError, browserTab != .majlis {
                     Text(error).foregroundStyle(.secondary)
                     Button("Retry") { connectRooms(Auth.auth().currentUser?.uid) }
                 }
@@ -178,21 +165,29 @@ struct PlayHubView: View {
 
     private var hero: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("PARTY LOBBIES")
-                .font(.caption2.bold()).tracking(1)
-                .foregroundStyle(accent)
             Text("Ready up?").font(.largeTitle.bold())
-            Text("Find a squad for your next game.")
+            Text("Find a squad or settle in for a chat.")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.84))
-            Button("Find a lobby ›") {
-                selectedLobbyID = joinedLobbyID
+            Button {
+                selectedLobbyID = nil
+                category = "All"
+                browserTab = .all
+                search = ""
                 showingLobbies = true
+            } label: {
+                HStack {
+                    Text("Find a lobby")
+                    Image(systemName: "arrow.right")
+                }
+                .font(.subheadline.bold()).frame(minHeight: 36)
             }
             .buttonStyle(.borderedProminent)
-            .tint(accent)
+            .tint(.white)
+            .foregroundStyle(background)
+            .accessibilityHint("Browse all gaming and Majlis rooms")
         }
         .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 265, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, minHeight: 185, alignment: .bottomLeading)
         .background {
             GeometryReader { area in
                 ZStack {
@@ -204,8 +199,8 @@ struct PlayHubView: View {
                         Color.clear
                     }
                     .frame(width: area.size.width, height: area.size.height)
-                    LinearGradient(colors: [.clear, .black.opacity(0.88)],
-                                   startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [Color(red: 0.12, green: 0.06, blue: 0.22), .purple.opacity(0.24)],
+                                   startPoint: .leading, endPoint: .trailing)
                 }
             }
         }
@@ -217,47 +212,149 @@ struct PlayHubView: View {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search lobbies or games", text: $search)
-                    .textInputAutocapitalization(.never)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .accessibilityLabel("Clear search")
+                }
             }
             .padding(13)
             .background(card, in: RoundedRectangle(cornerRadius: 14))
 
-            Picker("Lobby category", selection: $category) {
-                ForEach(["All", "Competitive", "Casual"], id: \.self) { option in
-                    Text(option).tag(option)
+            Picker("Lobby type", selection: $browserTab) {
+                ForEach(BrowserTab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
                 }
             }
             .pickerStyle(.segmented)
 
-            if loading {
-                ProgressView("Loading lobbies")
-            } else if uid == nil {
+            if uid == nil {
                 Text("Sign in to create or join a lobby.").foregroundStyle(.secondary)
             } else {
-                Button("Create lobby") {
-                    showingCreateLobby = true
+                if browserTab != .majlis { gamingRows }
+                if browserTab != .gaming { majlisRows }
+            }
+        }
+    }
+
+    private func gameColor(_ title: String) -> Color {
+        switch title.lowercased() {
+        case "valorant": return .pink
+        case "overwatch 2", "overwatch": return .orange
+        case "fortnite": return .purple
+        default: return accent
+        }
+    }
+
+    private var gamingRows: some View {
+        let games = filteredLobbies
+        return VStack(alignment: .leading, spacing: 10) {
+            if browserTab == .gaming {
+                Picker("Lobby category", selection: $category) {
+                    ForEach(["All", "Competitive", "Casual"], id: \.self) { Text($0).tag($0) }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(joinedLobbyID != nil || busy)
+                .pickerStyle(.segmented)
             }
-
-            if !loading && uid != nil && filteredLobbies.isEmpty {
-                Text("No matching lobbies.").foregroundStyle(.secondary)
+            HStack {
+                Text("Gaming").font(.headline)
+                Spacer()
+                Button { showingCreateLobby = true } label: {
+                    Image(systemName: "plus").frame(width: 44, height: 44)
+                        .background(accent.opacity(0.16), in: Circle())
+                }
+                .accessibilityLabel("Create lobby")
+                .disabled(joinedLobbyID != nil || busy || loading || lobbyError != nil)
             }
+            .font(.subheadline.bold()).tint(accent)
 
-            ForEach(filteredLobbies) { lobby in
+            if loading {
+                ProgressView("Loading lobbies")
+            } else if games.isEmpty && lobbyError == nil {
+                Text("No matching gaming lobbies.").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(games) { lobby in
                 Button {
                     selectedLobbyID = lobby.id
                 } label: {
-                    line(
-                        lobby.name,
-                        "\(lobby.game) · \(lobby.category) · \(lobby.region)",
-                        icon: "person.2",
-                        trailing: joinedLobbyID == lobby.id ? "JOINED" : "\(lobby.members.count)/\(lobby.capacity)",
-                        color: .cyan
-                    )
+                    line(lobby.name, "\(lobby.game) · \(lobby.category) · \(lobby.region)",
+                         icon: "gamecontroller.fill",
+                         trailing: joinedLobbyID == lobby.id ? "JOINED" : "\(lobby.members.count)/\(lobby.capacity)",
+                         color: gameColor(lobby.game))
                 }
                 .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var majlisRows: some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = MajlisDestination.allCases.filter { destination in
+            query.isEmpty || "\(destination.chatTitle) \(destination.chatTopic) Majlis"
+                .localizedCaseInsensitiveContains(query)
+        }.sorted { left, right in
+            let mine = isMyMajlis(left)
+            let theirs = isMyMajlis(right)
+            return mine && !theirs
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Majlis").font(.headline).foregroundStyle(MajlisPalette.gold)
+                Spacer()
+                if browserTab == .all && query.isEmpty && matches.count > 2 {
+                    Button("See all") { browserTab = .majlis }
+                        .font(.subheadline.bold()).tint(MajlisPalette.gold)
+                }
+            }
+            if let communityError {
+                Text(communityError).font(.footnote).foregroundStyle(.secondary)
+                Button("Retry Majlis") { watchMajlis() }
+            }
+            if matches.isEmpty {
+                Text("No matching Majlis rooms.").font(.subheadline).foregroundStyle(.secondary)
+            }
+            ForEach(Array(matches.prefix(browserTab == .all && query.isEmpty ? 2 : matches.count)), id: \.rawValue) { destination in
+                NavigationLink {
+                    MajlisLobbyView(initialRoom: destination)
+                } label: {
+                    line(destination.chatTitle, destination.chatTopic,
+                         icon: "cup.and.saucer.fill", trailing: occupancy(destination),
+                         color: MajlisPalette.gold)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 6)
+    }
+
+    private func isMyMajlis(_ destination: MajlisDestination) -> Bool {
+        guard let uid else { return false }
+        return communityRooms.contains { $0.id == destination.rawValue && $0.members[uid] != nil }
+    }
+
+    private func occupancy(_ destination: MajlisDestination) -> String {
+        guard let uid, let room = communityRooms.first(where: { $0.id == destination.rawValue }) else {
+            return "›"
+        }
+        return room.members[uid] == nil ? "\(room.members.count)/\(room.capacity)" : "JOINED"
+    }
+
+    private func watchMajlis() {
+        communityListener?.remove()
+        communityListener = nil
+        communityRooms = []
+        communityError = nil
+        guard showingLobbies, let uid else { return }
+        let token = session
+        communityListener = MajlisService().listenToRooms { result in
+            Task { @MainActor in
+                guard token == session, showingLobbies, Auth.auth().currentUser?.uid == uid else { return }
+                switch result {
+                case .success(let latest):
+                    communityRooms = latest
+                    communityError = nil
+                case .failure(let error):
+                    communityError = error.localizedDescription
+                }
             }
         }
     }
@@ -290,6 +387,7 @@ struct PlayHubView: View {
             showingCreateLobby = false
         }
         uid = id
+        watchMajlis()
         rooms = []
         busy = false
         loading = id != nil
@@ -300,7 +398,11 @@ struct PlayHubView: View {
                 guard session == token else { return }
                 loading = false
                 switch result {
-                case .success(let latest): rooms = latest
+                case .success(let latest):
+                    rooms = latest
+                    if let selectedLobbyID, !latest.contains(where: { $0.id == selectedLobbyID }) {
+                        self.selectedLobbyID = nil
+                    }
                 case .failure(let error): lobbyError = error.localizedDescription
                 }
             }
@@ -349,26 +451,11 @@ struct PlayHubView: View {
                 .padding(.vertical, 6)
 
             if me != nil {
-                Button(mutedRoomID == lobby.id ? "Clear mute status" : "Set mute status") {
-                    mutedRoomID = mutedRoomID == lobby.id ? nil : lobby.id
-                }
-                .buttonStyle(.bordered)
-                Button(ready ? "Cancel ready" : "Ready up") {
-                    guard let id = lobby.id else { return }
-                    perform { try await service.setReady(lobbyID: id, isReady: !ready) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(accent)
-
-                Button("Leave lobby", role: .destructive) {
-                    guard let id = lobby.id else { return }
-                    perform {
-                        try await service.leaveLobby(id: id)
-                        if selectedLobbyID == id { selectedLobbyID = nil }
-                        mutedRoomID = nil
-                    }
-                }
-                    .buttonStyle(.bordered)
+                lobbyControls(lobby, ready: ready)
+            } else if let joinedLobbyID {
+                Text("Leave your current lobby to join this one.").font(.footnote).foregroundStyle(.secondary)
+                Button("Return to my lobby") { selectedLobbyID = joinedLobbyID }
+                    .buttonStyle(.bordered).tint(accent)
             } else {
                 Button(lobby.members.count >= lobby.capacity ? "Lobby full" : "Join lobby") {
                     guard let id = lobby.id else { return }
@@ -380,6 +467,66 @@ struct PlayHubView: View {
             }
         }
         .disabled(busy || uid == nil)
+    }
+
+    private func lobbyControls(_ lobby: PartyLobby, ready: Bool) -> some View {
+        let muted = mutedRoomID == lobby.id
+        return HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                Button {
+                    mutedRoomID = muted ? nil : lobby.id
+                } label: {
+                    lobbyAction(muted ? "Muted" : "Mute", icon: muted ? "mic.slash.fill" : "mic.fill",
+                                active: muted, tint: .pink)
+                }
+                .accessibilityLabel(muted ? "Clear mute status" : "Set mute status")
+                .accessibilityHint("Changes your local status only.")
+
+                Divider().frame(height: 22)
+
+                Button {
+                    guard let id = lobby.id else { return }
+                    perform { try await service.setReady(lobbyID: id, isReady: !ready) }
+                } label: {
+                    lobbyAction(ready ? "Ready" : "Ready up", icon: ready ? "checkmark.circle.fill" : "checkmark.circle",
+                                active: ready, tint: accent)
+                }
+                .accessibilityLabel(ready ? "Cancel ready" : "Ready up")
+            }
+            .padding(4)
+            .background(card, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.10)) }
+
+            Button(role: .destructive) {
+                guard let id = lobby.id else { return }
+                perform {
+                    try await service.leaveLobby(id: id)
+                    if selectedLobbyID == id { selectedLobbyID = nil }
+                    mutedRoomID = nil
+                }
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 64, height: 54)
+                    .background(Color(red: 0.83, green: 0.18, blue: 0.23),
+                                in: RoundedRectangle(cornerRadius: 14))
+            }
+            .accessibilityLabel("Leave lobby")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func lobbyAction(_ title: String, icon: String, active: Bool, tint: Color) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Label(title, systemImage: icon).fixedSize()
+            Image(systemName: icon)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(active ? tint : Color.white)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
+        .background(active ? tint.opacity(0.17) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 
     private var createLobbyForm: some View {
@@ -403,6 +550,9 @@ struct PlayHubView: View {
                             capacity: capacity, playerName: playerName
                         )
                         selectedLobbyID = id
+                        browserTab = .gaming
+                        category = "All"
+                        search = ""
                         showingCreateLobby = false
                         name = ""
                         game = ""
@@ -432,15 +582,12 @@ struct PlayHubView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Image(systemName: icon)
                     .foregroundStyle(color)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 36, height: 36)
                     .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                Text(title).font(.subheadline.bold())
-                Text(detail).font(.caption2).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Text(title).font(.caption.bold()).lineLimit(2).minimumScaleFactor(0.85)
+                Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
             }
-            .padding(12)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(card, in: RoundedRectangle(cornerRadius: 17))
             .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.08)) }
@@ -462,7 +609,7 @@ struct PlayHubView: View {
                 Text(detail).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            Text(trailing).font(.caption2.bold()).foregroundStyle(accent)
+            Text(trailing).font(.caption2.bold()).foregroundStyle(color)
         }
         .padding(11)
         .background(card, in: RoundedRectangle(cornerRadius: 15))
@@ -473,7 +620,17 @@ struct PlayHubView: View {
         Button {
             activeDestination = .gameLibrary
         } label: {
-            line(name, hours, icon: "gamecontroller", trailing: "›", color: color)
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: "gamecontroller.fill")
+                    .font(.title)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 66)
+                    .background(LinearGradient(colors: [color, color.opacity(0.30)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                                in: RoundedRectangle(cornerRadius: 14))
+                Text(name).font(.caption.bold())
+                Text(hours).font(.caption2).foregroundStyle(.secondary)
+            }
         }
         .buttonStyle(.plain)
     }

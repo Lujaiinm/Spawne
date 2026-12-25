@@ -7,7 +7,6 @@
 import Foundation
 import FirebaseAuth
 import FirebaseFirestore
-import FirebaseFirestore
 
 struct LobbyMember: Codable {
     var name: String
@@ -84,11 +83,12 @@ struct LobbyService {
 
         let lobby = db.collection("lobbies").document()
         let slot = partySlot(for: uid)
-        let memberName = displayName(playerName, uid: uid)
+        let user = db.collection("users").document(uid)
 
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let currentSlot = try transaction.getDocument(slot)
+                let memberName = try PlayerIdentity.read(transaction, user: user, fallback: playerName)
                 guard !currentSlot.exists else {
                     throw LobbyError.alreadyInLobby
                 }
@@ -129,11 +129,12 @@ struct LobbyService {
 
         let lobby = db.collection("lobbies").document(id)
         let slot = partySlot(for: uid)
-        let memberName = displayName(playerName, uid: uid)
+        let user = db.collection("users").document(uid)
 
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let currentSlot = try transaction.getDocument(slot)
+                let memberName = try PlayerIdentity.read(transaction, user: user, fallback: playerName)
                 let room = try transaction.getDocument(lobby)
 
                 guard let data = room.data(),
@@ -175,11 +176,6 @@ struct LobbyService {
             .document(uid)
             .collection("spawneRoomSlots")
             .document("party")
-    }
-
-    private func displayName(_ value: String, uid: String) -> String {
-        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Player \(uid.prefix(5))" : name
     }
 }
 
