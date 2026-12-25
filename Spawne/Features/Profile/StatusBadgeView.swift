@@ -305,28 +305,7 @@ struct ActivityStatusView: View {
         }
 
         do {
-            let database = Firestore.firestore()
-            let user = database.collection("users").document(uid)
-            let card = database.collection("spawnePlayersPublic").document(uid)
-            let activity = status.rawValue
-            let isPlaying = status == .inGame
-            _ = try await database.runTransaction { transaction, errorPointer in
-                do {
-                    let profile = try transaction.getDocument(user)
-                    let sharedCard = try transaction.getDocument(card)
-                    transaction.setData([
-                        "status": activity,
-                        "statusUpdatedAt": FieldValue.serverTimestamp()
-                    ], forDocument: user, merge: true)
-                    if sharedCard.exists && profile.data()?["isPrivate"] as? Bool != true {
-                        transaction.updateData(["activity": activity, "isPlaying": isPlaying], forDocument: card)
-                    }
-                    return nil
-                } catch {
-                    errorPointer?.pointee = error as NSError
-                    return nil
-                }
-            }
+            try await ProfileAndTournamentService.shared.synchronizeActivityStatus(status)
 
             withAnimation(.easeInOut(duration: 0.2)) {
                 selectedStatus = status

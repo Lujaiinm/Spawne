@@ -182,9 +182,11 @@ final class ChatService {
     func listPlayers(excluding userId: String) async throws -> [ChatMember] {
         let docs = try await database.collection("spawnePlayersPublic").getDocuments()
         return docs.documents.compactMap { doc in
-            guard doc.documentID != userId,
-                  let name = doc.data()["name"] as? String, !name.isEmpty else { return nil }
-            return ChatMember(id: doc.documentID, name: name, handle: doc.data()["handle"] as? String ?? "")
+            let fields = doc.data()
+            let handle = fields["handle"] as? String ?? ""
+            guard doc.documentID != userId, !PlayerIdentity.isRetiredDemoCard(fields),
+                  let name = fields["name"] as? String, !name.isEmpty else { return nil }
+            return ChatMember(id: doc.documentID, name: name, handle: handle)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

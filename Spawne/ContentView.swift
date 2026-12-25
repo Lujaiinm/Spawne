@@ -103,6 +103,10 @@ struct ContentView: View {
                     try? await Task.sleep(for: .seconds(15))
                 }
             }
+            .task {
+                // Existing profiles may have saved a status before shared activity was added.
+                try? await ProfileAndTournamentService.shared.synchronizeActivityStatus()
+            }
             .onChange(of: phase) { _, phase in
                 if phase == .active {
                     store.refreshDay()

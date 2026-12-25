@@ -50,6 +50,42 @@ final class ProfileAndTournamentService {
         }
     }
 
+    func synchronizeActivityStatus(_ selection: PlayerActivityStatus? = nil) async throws {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let user = db.collection("users").document(uid)
+        let card = db.collection("spawnePlayersPublic").document(uid)
+
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let profile = try transaction.getDocument(user).data() ?? [:]
+                let status = selection ?? (profile["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:))
+                guard let status else { return nil }
+
+                let shareStatus = profile["isPrivate"] as? Bool != true
+                let sharedFields = shareStatus ? try transaction.getDocument(card).data() : nil
+
+                if selection != nil {
+                    transaction.setData([
+                        "status": status.rawValue,
+                        "statusUpdatedAt": FieldValue.serverTimestamp()
+                    ], forDocument: user, merge: true)
+                }
+
+                if let sharedFields {
+                    let isPlaying = status == .inGame
+                    if sharedFields["activity"] as? String != status.rawValue ||
+                        sharedFields["isPlaying"] as? Bool != isPlaying {
+                        transaction.updateData(["activity": status.rawValue, "isPlaying": isPlaying], forDocument: card)
+                    }
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+    }
+
     func loadTournaments() async throws -> [TournamentModel] {
         _ = try await AuthService.shared.signInIfNeeded()
         let snapshot = try await db.collection("tournaments").getDocuments()
