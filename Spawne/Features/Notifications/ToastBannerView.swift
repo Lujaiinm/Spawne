@@ -66,7 +66,7 @@ struct ToastBannerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(data.title)
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Text(data.message)
                     .font(.system(size: 14))
                     .foregroundColor(ChatPalette.muted)

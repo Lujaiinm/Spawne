@@ -46,8 +46,8 @@ enum MajlisTreasure: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .samboosa, .dates: return MajlisPalette.cream
-        case .dallah, .bukhoor: return Color(red: 0.46, green: 0.78, blue: 0.94)
-        case .cushion: return Color(red: 0.79, green: 0.60, blue: 0.96)
+        case .dallah, .bukhoor: return PT.verified
+        case .cushion: return PT.adaptive(Color(spawneHex: "C999F5"), light: Color(spawneHex: "7941A0"))
         case .lantern: return MajlisPalette.gold
         }
     }
@@ -72,11 +72,12 @@ enum MajlisTreasure: String, CaseIterable, Identifiable {
 }
 
 enum MajlisPalette {
-    static let background = Color(red: 0.09, green: 0.06, blue: 0.055)
-    static let card = Color(red: 0.19, green: 0.12, blue: 0.10)
-    static let gold = Color(red: 0.87, green: 0.70, blue: 0.41)
-    static let cream = Color(red: 0.97, green: 0.89, blue: 0.77)
-    static let muted = Color(red: 0.75, green: 0.65, blue: 0.55)
+    static let artworkCream = Color(spawneHex: "F7E3C4")
+    static var background: Color { PT.adaptive(Color(spawneHex: "170F0E"), light: Color(spawneHex: "F7EFE4")) }
+    static var card: Color { PT.adaptive(Color(spawneHex: "301F1A"), light: Color(spawneHex: "FFFAF2")) }
+    static var gold: Color { PT.adaptive(Color(spawneHex: "DEB369"), light: Color(spawneHex: "805116")) }
+    static var cream: Color { PT.adaptive(artworkCream, light: Color(spawneHex: "382217")) }
+    static var muted: Color { PT.adaptive(Color(spawneHex: "BFA68C"), light: Color(spawneHex: "695140")) }
     static let burgundy = Color(red: 0.43, green: 0.13, blue: 0.15)
-    static let green = Color(red: 0.55, green: 0.78, blue: 0.54)
+    static var green: Color { PT.adaptive(Color(spawneHex: "8CC78A"), light: Color(spawneHex: "376737")) }
 }

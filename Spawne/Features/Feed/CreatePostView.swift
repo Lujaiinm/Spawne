@@ -37,7 +37,7 @@ struct CreatePostView: View {
                 HStack {
                     Text("Create Post")
                         .font(.largeTitle.bold())
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Spacer()
 
@@ -56,11 +56,11 @@ struct CreatePostView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Your Profile")
                             .font(.headline)
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
 
                         Text("Sharing with everyone")
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                 }
 
@@ -69,24 +69,24 @@ struct CreatePostView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("What's on your mind?")
                         .font(.headline)
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     ZStack(alignment: .topLeading) {
                         if postText.isEmpty {
                             Text("Share your gaming moments...")
-                                .foregroundColor(.gray)
+                                .foregroundColor(PT.textSecondary)
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 16)
                         }
 
                         TextEditor(text: $postText)
                             .scrollContentBackground(.hidden)
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .tint(mintColor)
                             .frame(minHeight: 130)
                             .padding(5)
                     }
-                    .background(Color.white.opacity(0.06))
+                    .background(PT.text.opacity(0.06))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     HStack {
@@ -94,7 +94,7 @@ struct CreatePostView: View {
 
                         Text("\(postText.count)/500")
                             .font(.caption2)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                 }
 
@@ -144,7 +144,7 @@ struct CreatePostView: View {
 
                         Text("Loading media...")
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                 }
 
@@ -155,7 +155,7 @@ struct CreatePostView: View {
                         HStack {
                             Text("Selected Photo")
                                 .font(.caption.bold())
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
 
                             Spacer()
 
@@ -177,7 +177,7 @@ struct CreatePostView: View {
                         HStack {
                             Text("Selected Video")
                                 .font(.caption.bold())
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
 
                             Spacer()
 
@@ -239,7 +239,6 @@ struct CreatePostView: View {
             }
             .padding(20)
         }
-        .preferredColorScheme(.dark)
     }
 
     // MARK: - Media Button
@@ -256,7 +255,7 @@ struct CreatePostView: View {
         .foregroundColor(mintColor)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 13)
-        .background(Color.white.opacity(0.06))
+        .background(PT.text.opacity(0.06))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 

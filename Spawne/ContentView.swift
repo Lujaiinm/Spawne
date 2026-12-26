@@ -118,7 +118,6 @@ struct ContentView: View {
             } message: {
                 Text(store.issue ?? "")
             }
-            .preferredColorScheme(.dark)
     }
 }
 

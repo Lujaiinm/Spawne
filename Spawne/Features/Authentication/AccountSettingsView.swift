@@ -9,6 +9,14 @@ struct AccountSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Appearance") {
+                HStack(spacing: 12) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        appearanceButton(appearance)
+                    }
+                }
+            }
+
             Section {
                 if isGuest {
                     LabeledContent("Signed in as", value: "Guest")
@@ -66,6 +74,23 @@ struct AccountSettingsView: View {
                 Text("Add an email and password so you can sign back in to this profile. Then return here to sign out.")
             }
         }
+    }
+
+    private func appearanceButton(_ appearance: AppAppearance) -> some View {
+        let selected = ThemeManager.shared.appearance == appearance
+        return Button {
+            ThemeManager.shared.setAppearance(appearance)
+        } label: {
+            Label(appearance.title, systemImage: appearance.icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? Color.white : PT.text)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(selected ? PT.accent : PT.field, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

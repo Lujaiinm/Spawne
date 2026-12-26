@@ -266,7 +266,6 @@ struct MajlisLobbyView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(MajlisPalette.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .environment(\.colorScheme, .dark)
         .foregroundStyle(MajlisPalette.cream)
     }
 

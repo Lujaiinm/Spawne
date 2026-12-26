@@ -140,7 +140,7 @@ struct DiscoverView: View {
                     Text("\(games.count) CONNECTED GAMES")
                         .font(.caption)
                         .tracking(2)
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     Text("Game Library")
                         .font(.largeTitle)
@@ -155,14 +155,14 @@ struct DiscoverView: View {
 
                 HStack {
                     Image(systemName: "magnifyingglass")
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     TextField(
                         "Search your games",
                         text: $searchText
                     )
                     .textFieldStyle(.plain)
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .tint(mint)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -173,7 +173,7 @@ struct DiscoverView: View {
                             searchText = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.gray)
+                                .foregroundColor(PT.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -243,7 +243,7 @@ struct DiscoverView: View {
 
                         Text("Loading games...")
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(30)
@@ -297,7 +297,7 @@ struct DiscoverView: View {
                                 ? "heart" : "magnifyingglass"
                             )
                             .font(.system(size: 35))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
 
                             Text(
                                 selectedTab == "Favorites" &&
@@ -314,7 +314,7 @@ struct DiscoverView: View {
                                 : "Try searching for another game."
                             )
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                             .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
@@ -324,9 +324,8 @@ struct DiscoverView: View {
             }
             .padding(20)
         }
-        .foregroundColor(.white)
+        .foregroundColor(PT.text)
         .background(background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
 
         // Load games when screen opens
 
@@ -580,7 +579,7 @@ struct DiscoverView: View {
 
                         Text("Import games from Steam, PlayStation or Xbox.")
                             .font(.caption2)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
 
                     Spacer()
@@ -589,7 +588,7 @@ struct DiscoverView: View {
                         systemName: showPlatforms
                         ? "chevron.up" : "chevron.down"
                     )
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
                 }
             }
             .buttonStyle(.plain)
@@ -753,14 +752,14 @@ struct DiscoverView: View {
 
                 Text("\(game.hours)h this month")
                     .font(.caption)
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
             }
 
             Spacer()
 
             Image(systemName: "chevron.right")
                 .font(.caption)
-                .foregroundColor(.gray)
+                .foregroundColor(PT.textSecondary)
         }
         .padding(12)
         .background(cardColor)

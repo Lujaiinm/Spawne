@@ -20,13 +20,13 @@ enum PlayerActivityStatus: String, CaseIterable {
     var color: Color {
         switch self {
         case .online:
-            return Color(red: 0, green: 245/255, blue: 212/255)
+            return PT.adaptive(Color(spawneHex: "00F5D4"), light: PT.success)
         case .inGame:
-            return .blue
+            return PT.adaptive(.blue, light: PT.verified)
         case .away:
-            return .yellow
+            return PT.adaptive(.yellow, light: PT.gold)
         case .offline:
-            return .gray
+            return PT.textSecondary
         }
     }
 
@@ -96,31 +96,10 @@ struct ActivityStatusView: View {
     @State private var isSaving = false
     @State private var errorMessage = ""
 
-    // App theme colors
-
-    let background = Color(
-        red: 14/255,
-        green: 14/255,
-        blue: 20/255
-    )
-
-    let cardColor = Color(
-        red: 26/255,
-        green: 28/255,
-        blue: 40/255
-    )
-
-    let violet = Color(
-        red: 108/255,
-        green: 43/255,
-        blue: 217/255
-    )
-
-    let mint = Color(
-        red: 0,
-        green: 245/255,
-        blue: 212/255
-    )
+    private var background: Color { PT.bg }
+    private var cardColor: Color { PT.card }
+    private var violet: Color { PT.accent }
+    private var mint: Color { PT.highlight }
 
     var body: some View {
         ScrollView {
@@ -133,7 +112,7 @@ struct ActivityStatusView: View {
                     Text("PLAYER ACTIVITY")
                         .font(.caption)
                         .tracking(2)
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     Text("Activity Status")
                         .font(.largeTitle)
@@ -155,7 +134,7 @@ struct ActivityStatusView: View {
                              ? "Loading status..."
                              : "Saving status...")
                             .font(.caption)
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                 }
 
@@ -177,7 +156,7 @@ struct ActivityStatusView: View {
 
                     Text("Choose how you appear to other players.")
                         .font(.subheadline)
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
 
                 // Available status options
@@ -201,7 +180,7 @@ struct ActivityStatusView: View {
 
                     Text("People who can find your shared player card can see this status in chat.")
                         .font(.caption)
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     Spacer()
                 }
@@ -211,9 +190,8 @@ struct ActivityStatusView: View {
             }
             .padding(20)
         }
-        .foregroundColor(.white)
+        .foregroundColor(PT.text)
         .background(background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
 
         // Load status when the screen opens
 
@@ -370,7 +348,7 @@ struct ActivityStatusView: View {
                     .overlay {
                         Image(systemName: "person.fill")
                             .font(.system(size: 30))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
 
                 Circle()
@@ -390,7 +368,7 @@ struct ActivityStatusView: View {
 
                 Text("@novaa · Bahrain")
                     .font(.caption)
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
 
                 StatusBadgeView(status: selectedStatus)
             }
@@ -430,11 +408,11 @@ struct ActivityStatusView: View {
                     Text(status.rawValue)
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Text(status.description)
                         .font(.caption)
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
 
                 Spacer()
@@ -458,7 +436,7 @@ struct ActivityStatusView: View {
                     .stroke(
                         selectedStatus == status
                         ? violet
-                        : Color.white.opacity(0.05),
+                        : PT.text.opacity(0.05),
                         lineWidth: 1
                     )
             }

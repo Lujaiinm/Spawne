@@ -327,7 +327,7 @@ struct ChatRoomView: View {
                     .overlay(
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                     )
             }
             .accessibilityLabel("Back")
@@ -342,7 +342,7 @@ struct ChatRoomView: View {
                 Text(title)
                     .lineLimit(1)
                     .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 if chat.isGroup {
                     Button("\(chat.memberIds.count) members") { showMembers = true }
                         .font(.subheadline)
@@ -393,7 +393,7 @@ struct ChatRoomView: View {
                                 .foregroundColor(ChatPalette.muted)
                             Text("No messages yet")
                                 .font(.system(size: 17, weight: .semibold))
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
                             Text("Say hi to \(title)")
                                 .font(.system(size: 15))
                                 .foregroundColor(ChatPalette.muted)
@@ -437,14 +437,14 @@ struct ChatRoomView: View {
                         Label("Play invite", systemImage: "gamecontroller")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(PT.highlight)
-                        Text(message.text).font(.subheadline).foregroundStyle(.white)
+                        Text(message.text).font(.subheadline).foregroundStyle(PT.text)
                     }
                     .padding(14)
                     .ptCard(radius: 16)
                 } else {
                     Text(message.text)
                         .font(.system(size: 16))
-                        .foregroundColor(.white)
+                        .foregroundColor(isMine ? .white : PT.text)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .background(isMine ? ChatPalette.violet : ChatPalette.card)
@@ -466,7 +466,7 @@ struct ChatRoomView: View {
     private var inputBar: some View {
         HStack(spacing: 10) {
             TextField("", text: typingDraft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .focused($inputFocused)
                 .submitLabel(.send)
                 .onSubmit {
