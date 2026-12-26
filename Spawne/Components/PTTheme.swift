@@ -1,7 +1,18 @@
+import Foundation
 import Observation
 import SwiftUI
 
 // MARK: - App-wide theme
+
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case light
+    case dark
+
+    var id: Self { self }
+    var title: String { self == .light ? "Light" : "Dark" }
+    var icon: String { self == .light ? "sun.max" : "moon" }
+    var colorScheme: ColorScheme { self == .light ? .light : .dark }
+}
 
 /// The single source of truth for the app's colours.
 ///
@@ -12,6 +23,15 @@ import SwiftUI
 @Observable
 final class ThemeManager {
     static let shared = ThemeManager()
+    private static let appearanceKey = "spawne.appearance"
+
+    private(set) var appearance: AppAppearance
+
+    func setAppearance(_ appearance: AppAppearance) {
+        guard appearance != self.appearance else { return }
+        self.appearance = appearance
+        UserDefaults.standard.set(appearance.rawValue, forKey: Self.appearanceKey)
+    }
 
     /// The theme saved on the player's account.
     private(set) var equipped: RewardTheme = RewardCatalog.defaultTheme
@@ -21,7 +41,10 @@ final class ThemeManager {
     var current: RewardTheme { preview ?? equipped }
     var isPreviewing: Bool { preview != nil }
 
-    private init() {}
+    private init() {
+        let saved = UserDefaults.standard.string(forKey: Self.appearanceKey)
+        appearance = saved.flatMap(AppAppearance.init(rawValue:)) ?? .dark
+    }
 
     func apply(equippedID: String) {
         let theme = RewardCatalog.theme(for: equippedID)
@@ -50,22 +73,37 @@ final class ThemeManager {
 enum PT {
     static var theme: RewardTheme { ThemeManager.shared.current }
 
-    static var bg: Color { theme.backgroundColor }
-    static var card: Color { theme.cardColor }
-    static var field: Color { theme.cardColor.opacity(0.82) }
-    static var accent: Color { theme.accentColor }
-    /// The theme's highlight colour (mint in the default theme).
-    static var highlight: Color { theme.secondaryAccentColor }
-    static var purple: Color { theme.glowColor }
+    static func adaptive(_ dark: Color, light: Color) -> Color {
+        ThemeManager.shared.appearance == .light ? light : dark
+    }
+
+    static var bg: Color {
+        adaptive(theme.backgroundColor, light: .white.mix(with: theme.accentColor, by: 0.055))
+    }
+    static var card: Color {
+        adaptive(theme.cardColor, light: .white)
+    }
+    static var field: Color {
+        adaptive(theme.cardColor.opacity(0.82), light: .white.mix(with: theme.accentColor, by: 0.095))
+    }
+    static var accent: Color {
+        adaptive(theme.accentColor, light: theme.accentColor.mix(with: .black, by: 0.50))
+    }
+    static var highlight: Color {
+        adaptive(theme.secondaryAccentColor, light: theme.secondaryAccentColor.mix(with: .black, by: 0.57))
+    }
+    static var onHighlight: Color { adaptive(.black, light: .white) }
+    static var purple: Color { glow }
     static var glow: Color { theme.glowColor }
 
-    static let stroke = Color.white.opacity(0.08)
-    static let textSecondary = Color(white: 0.62)
-    static let verified = Color(red: 0.36, green: 0.80, blue: 0.96)
-    static let danger = Color(red: 0.96, green: 0.42, blue: 0.52)
-    static let success = Color(red: 0.40, green: 0.90, blue: 0.75)
-    static let flame = Color(red: 0.98, green: 0.62, blue: 0.25)
-    static let gold = Color(red: 0.98, green: 0.78, blue: 0.35)
+    static var text: Color { adaptive(.white, light: Color(spawneHex: "21192B")) }
+    static var textSecondary: Color { adaptive(Color(white: 0.62), light: Color(spawneHex: "595166")) }
+    static var stroke: Color { adaptive(.white.opacity(0.08), light: text.opacity(0.12)) }
+    static var verified: Color { adaptive(Color(spawneHex: "5CCCF5"), light: Color(spawneHex: "1C6596")) }
+    static var danger: Color { adaptive(Color(spawneHex: "F56B85"), light: Color(spawneHex: "AE2949")) }
+    static var success: Color { adaptive(Color(spawneHex: "66E6BF"), light: Color(spawneHex: "137457")) }
+    static var flame: Color { adaptive(Color(spawneHex: "FA9E40"), light: Color(spawneHex: "A24D09")) }
+    static var gold: Color { adaptive(Color(spawneHex: "FAC759"), light: Color(spawneHex: "856115")) }
 }
 
 // MARK: - Dynamic app background
@@ -107,7 +145,7 @@ struct PTHeader: View {
                     Button(action: onBack) {
                         Image(systemName: "arrow.left")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .frame(width: 44, height: 44)
                             .background(Circle().fill(PT.card))
                             .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
@@ -122,7 +160,7 @@ struct PTHeader: View {
                         .foregroundColor(PT.textSecondary)
                     Text(title)
                         .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                 }
 
                 Spacer()
@@ -131,7 +169,7 @@ struct PTHeader: View {
                     Button(action: action.perform) {
                         Image(systemName: action.icon)
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .frame(width: 44, height: 44)
                             .background(Circle().fill(PT.card))
                             .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
@@ -239,11 +277,11 @@ struct PTAvatar: View {
                         endPoint: .bottom
                     )
                 )
-                .overlay(Circle().stroke(Color.white.opacity(0.10), lineWidth: 3))
+                .overlay(Circle().stroke(PT.stroke, lineWidth: 3))
                 .overlay(
                     Image(systemName: "person")
                         .font(.system(size: size * 0.38, weight: .light))
-                        .foregroundColor(.white.opacity(0.85))
+                        .foregroundColor(PT.text.opacity(0.85))
                 )
                 .frame(width: size, height: size)
 

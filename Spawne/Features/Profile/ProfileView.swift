@@ -228,10 +228,10 @@ struct ProfileView: View {
                 } label: {
                     Text("Edit profile")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                        .background(Capsule().fill(PT.text.opacity(0.06)))
                         .overlay(Capsule().stroke(PT.stroke, lineWidth: 1))
                 }
                 .disabled(!profileLoaded)
@@ -244,7 +244,7 @@ struct ProfileView: View {
                 HStack(spacing: 6) {
                     Text(profile.displayName.isEmpty ? "Player" : profile.displayName)
                         .font(.system(size: 28, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
@@ -279,7 +279,7 @@ struct ProfileView: View {
                 } else {
                     Text(profile.bio)
                         .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.85))
+                        .foregroundColor(PT.text.opacity(0.85))
                         .padding(.top, 4)
                 }
             }
@@ -312,7 +312,7 @@ struct ProfileView: View {
         .frame(height: 58)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color.white.opacity(0.03))
+                .fill(PT.text.opacity(0.03))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -326,7 +326,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Player overview")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
 
             VStack(spacing: 0) {
                 NavigationLink {
@@ -419,7 +419,7 @@ struct ProfileView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Text(subtitle)
                     .font(.system(size: 11))
@@ -446,7 +446,7 @@ struct ProfileView: View {
 
                 Text("Screen-Time Guardian")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Spacer()
 
@@ -456,7 +456,7 @@ struct ProfileView: View {
                         .scaleEffect(0.8)
                 } else if guardianSettingsLoaded && guardianError == nil {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundColor(.green)
+                        .foregroundColor(PT.success)
                         .font(.system(size: 15))
                 }
             }
@@ -468,7 +468,7 @@ struct ProfileView: View {
             HStack {
                 Text("Daily Screen-Time Limit")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Spacer()
 
@@ -499,7 +499,7 @@ struct ProfileView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Enable Guardian")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Text("Enable your screen-time settings.")
                         .font(.system(size: 11))
@@ -569,7 +569,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Favorite games")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(PT.text)
 
             if libraryError != nil {
                 Text("Couldn’t load favorite games.")
@@ -783,7 +783,7 @@ struct EditProfileView: View {
                 Label(draft.avatarURL == nil && avatarPreview == nil ? "Add profile photo" : "Change profile photo",
                       systemImage: "camera")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(PT.text)
                     .padding(.horizontal, 16)
                     .frame(minHeight: 44)
                     .background(draft.theme.tint.opacity(0.22), in: Capsule())
@@ -879,7 +879,7 @@ struct EditProfileView: View {
                 TextEditor(text: $draft.bio)
                     .scrollContentBackground(.hidden)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(height: 92)
@@ -915,7 +915,7 @@ struct EditProfileView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Private profile")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Text("Stops sharing activity status and blocks new card sharing.")
                     .font(.system(size: 10))
@@ -981,7 +981,7 @@ struct PTField: View {
 
             TextField("", text: $text)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .padding(.horizontal, 14)
                 .frame(height: 44)
                 .background(

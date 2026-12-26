@@ -23,7 +23,7 @@ struct ProfileFriendsStats: View {
         } label: {
             VStack(spacing: 3) {
                 Text(count.map { String($0) } ?? "—")
-                    .font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                    .font(.system(size: 18, weight: .bold)).foregroundStyle(PT.text)
                 HStack(spacing: 3) {
                     Text(name)
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
@@ -48,7 +48,7 @@ struct ProfileFriendsEntry: View {
         } label: {
             VStack(spacing: 3) {
                 Text(social.isReady ? String(social.visibleFriendCount) : "—")
-                    .font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
+                    .font(.system(size: 18, weight: .bold)).foregroundStyle(PT.text)
                 Text("Friends").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.buttonStyle(.plain)

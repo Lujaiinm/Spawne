@@ -8,7 +8,7 @@ struct SpawneMark: View {
             RoundedRectangle(cornerRadius: size * 0.28)
                 .fill(Color(red: 0.15, green: 0.09, blue: 0.28))
             RoundedRectangle(cornerRadius: size * 0.28)
-                .strokeBorder(.white.opacity(0.19))
+                .strokeBorder(PT.text.opacity(0.19))
             Path { path in
                 path.move(to: CGPoint(x: size * 0.65, y: size * 0.22))
                 path.addLine(to: CGPoint(x: size * 0.35, y: size * 0.22))
@@ -33,10 +33,10 @@ struct SpawneMark: View {
 struct SpawneAuthBackground: View {
     var body: some View {
         ZStack {
-            Color(red: 0.055, green: 0.045, blue: 0.10)
-            RadialGradient(colors: [Color(red: 0.29, green: 0.15, blue: 0.51), .clear],
+            PT.adaptive(Color(spawneHex: "0E0B1A"), light: Color(spawneHex: "FBF8FF"))
+            RadialGradient(colors: [PT.adaptive(Color(spawneHex: "4A2682"), light: Color(spawneHex: "E8DCFF")), .clear],
                            center: .topLeading, startRadius: 0, endRadius: 530)
-            RadialGradient(colors: [Color(red: 0.12, green: 0.20, blue: 0.36).opacity(0.8), .clear],
+            RadialGradient(colors: [PT.adaptive(Color(spawneHex: "1F335C"), light: Color(spawneHex: "DCEAFE")).opacity(0.8), .clear],
                            center: .bottomTrailing, startRadius: 0, endRadius: 460)
         }
         .ignoresSafeArea()
@@ -56,7 +56,7 @@ struct WelcomeView: View {
                             Text("spawne")
                                 .font(.system(size: 64, weight: .black, design: .rounded))
                                 .tracking(-3)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(PT.text)
                                 .accessibilityAddTraits(.isHeader)
                         }
                         Spacer(minLength: 36)

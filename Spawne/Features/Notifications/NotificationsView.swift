@@ -16,7 +16,7 @@ struct InboxBell: View {
     var body: some View {
         Image(systemName: "bell")
             .font(.system(size: 18, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(PT.text)
             .frame(width: 44, height: 44)
             .background(PT.card, in: Circle())
             .overlay(Circle().strokeBorder(PT.stroke))
@@ -135,7 +135,7 @@ struct NotificationsView: View {
             PTIconTile(systemName: item.category.style.icon, tint: item.category.style.tint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
-                Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(PT.text)
                 Text(item.body).font(.subheadline).foregroundStyle(ChatPalette.muted)
                 if let date = item.createdAt {
                     Text(date.shortTimeAgo).font(.caption).foregroundStyle(ChatPalette.muted)

@@ -12,7 +12,7 @@ struct AccountGateView: View {
             if !didResolveSession {
                 ProgressView("Opening Spawne…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(red: 0.06, green: 0.05, blue: 0.10))
+                    .background(PT.bg.ignoresSafeArea())
             } else if let userID {
                 if let suggestedGamertag {
                     NavigationStack {
@@ -29,7 +29,7 @@ struct AccountGateView: View {
                 WelcomeView()
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(ThemeManager.shared.appearance.colorScheme)
         .onAppear {
             guard listener == nil else { return }
             listener = Auth.auth().addStateDidChangeListener { _, user in

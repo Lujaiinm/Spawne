@@ -183,7 +183,6 @@ struct FriendsListView: View {
         }
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .environment(\.colorScheme, .dark)
         .confirmationDialog(social.hasSharedCard ? "Refresh your public player card?" : "Share your public player card?",
                             isPresented: $confirmSharing, titleVisibility: .visible) {
             Button(social.hasSharedCard ? "Refresh card" : "Share card") { publishCard() }
@@ -229,7 +228,7 @@ struct FriendsListView: View {
                 .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(filter == item ? accent.opacity(0.25) : card, in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(filter == item ? accent : .white)
+                .foregroundStyle(filter == item ? accent : PT.text)
         }.buttonStyle(.plain)
         .accessibilityAddTraits(filter == item ? .isSelected : [])
     }
@@ -245,7 +244,7 @@ struct FriendsListView: View {
             if sharingCard { ProgressView("Saving card…") }
             else {
                 Button(social.hasSharedCard ? "Refresh player card" : "Share my player card") { confirmSharing = true }
-                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(background).controlSize(.large)
+                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.white).controlSize(.large)
             }
             if let shareNotice { Text(shareNotice).font(.caption).foregroundStyle(.green) }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -316,7 +315,7 @@ struct FriendsListView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(player.name).font(.subheadline.bold())
                     Text((player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle) + (player.activity.isEmpty ? "" : " · \(player.activity)"))
-                        .font(.footnote).foregroundStyle(.white.opacity(0.82))
+                        .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
                     if follow.isReady, let status = followStatus(for: player) {
                         Text(status)
                             .font(.caption.weight(.semibold))
@@ -343,8 +342,8 @@ struct FriendsListView: View {
                             Button("Remove follower", role: .destructive) { ask(.follower, about: player) }
                         }
                     } label: {
-                        Image(systemName: "ellipsis").foregroundStyle(.white).frame(width: 44, height: 44)
-                            .background(.white.opacity(0.07), in: Circle())
+                        Image(systemName: "ellipsis").foregroundStyle(PT.text).frame(width: 44, height: 44)
+                            .background(PT.text.opacity(0.07), in: Circle())
                     }.accessibilityLabel("Manage \(player.name)")
                     .disabled(removingID != nil)
                 }
@@ -365,7 +364,7 @@ struct FriendsListView: View {
         }
         .disabled(removingID == player.id)
         .padding(12).background(card, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.08)) }
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(PT.text.opacity(0.08)) }
     }
 
     private func followStatus(for player: Player) -> String? {
@@ -451,7 +450,7 @@ struct FriendsListView: View {
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(primary ? background : accent)
+            .foregroundStyle(primary ? .white : accent)
             .background(primary ? accent : accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
     }
@@ -483,7 +482,6 @@ private struct FriendConversation: View {
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black.ignoresSafeArea())
-            .preferredColorScheme(.dark)
             .task(id: attempt) { await openChat() }
         }
     }

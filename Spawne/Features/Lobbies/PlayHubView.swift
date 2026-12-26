@@ -235,7 +235,7 @@ struct PlayHubView: View {
                         .font(.caption.bold())
                 }
                 .font(.footnote.bold())
-                .foregroundStyle(background)
+                .foregroundStyle(Color(spawneHex: "21192B"))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(Color.white, in: Capsule())
@@ -245,6 +245,7 @@ struct PlayHubView: View {
             .buttonStyle(.plain)
             .accessibilityHint("Browse all gaming and Majlis rooms")
         }
+        .foregroundStyle(.white)
         .padding(18)
         .frame(maxWidth: .infinity, minHeight: 185, alignment: .bottomLeading)
         .background {
@@ -531,7 +532,7 @@ struct PlayHubView: View {
                     perform { try await service.joinLobby(id: id, playerName: playerName) }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(accent).foregroundStyle(background).controlSize(.large)
+                .tint(accent).foregroundStyle(.white).controlSize(.large)
                 .disabled(joinedLobbyID != nil || lobby.members.count >= lobby.capacity)
             }
         }
@@ -547,10 +548,10 @@ struct PlayHubView: View {
             } label: {
                 Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
                     .font(.title3)
-                    .foregroundStyle(muted ? Color.pink : Color.white)
+                    .foregroundStyle(muted ? PT.danger : PT.text)
                     .frame(width: 54, height: 54)
                     .background(muted ? Color.pink.opacity(0.16) : card, in: tile)
-                    .overlay { tile.strokeBorder(.white.opacity(0.10)) }
+                    .overlay { tile.strokeBorder(PT.text.opacity(0.10)) }
             }
             .accessibilityLabel(muted ? "Clear mute status" : "Set mute status")
             .accessibilityHint("Changes your local status only.")
@@ -617,7 +618,7 @@ struct PlayHubView: View {
                     .clipShape(tile)
             }
         }
-        .overlay { tile.strokeBorder(ready ? readyGreen : Color.white.opacity(0.32), lineWidth: 1) }
+        .overlay { tile.strokeBorder(ready ? readyGreen : PT.text.opacity(0.32), lineWidth: 1) }
         .shadow(color: ready ? .clear : readyGreen.opacity(0.18), radius: 9, y: 4)
         .contentShape(tile)
     }
@@ -696,13 +697,13 @@ struct PlayHubView: View {
                     .frame(width: 36, height: 36)
                     .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 Text(title).font(.caption.bold()).lineLimit(2).minimumScaleFactor(0.85)
-                Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.82))
+                Text(detail).font(.footnote).foregroundStyle(PT.text.opacity(0.82))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(card, in: RoundedRectangle(cornerRadius: 17))
-            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.08)) }
+            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(PT.text.opacity(0.08)) }
         }
         .buttonStyle(.plain)
     }
@@ -718,14 +719,14 @@ struct PlayHubView: View {
                 .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.bold())
-                Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.82))
+                Text(detail).font(.footnote).foregroundStyle(PT.text.opacity(0.82))
             }
             Spacer(minLength: 4)
             Text(trailing).font(.caption2.bold()).foregroundStyle(color)
         }
         .padding(11)
         .background(card, in: RoundedRectangle(cornerRadius: 15))
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.08)) }
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(PT.text.opacity(0.08)) }
     }
 
     private func gameTile(_ name: String, color: Color) -> some View {
@@ -762,7 +763,6 @@ struct PlayHubView: View {
         }
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -831,7 +831,7 @@ private struct PartyChat: View {
                         else { Image(systemName: "paperplane.fill") }
                     }
                     .frame(width: 44, height: 44)
-                    .foregroundStyle(PT.bg).background(PT.accent, in: Circle())
+                    .foregroundStyle(.white).background(PT.accent, in: Circle())
                 }
                 .accessibilityLabel("Send message").disabled(!canSend)
             }
