@@ -159,9 +159,8 @@ struct GameDetailsView: View {
             .padding(20)
             .padding(.bottom, 90)
         }
-        .foregroundColor(.white)
+        .foregroundColor(PT.text)
         .background(PT.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .navigationTitle("Game Details")
         .navigationBarTitleDisplayMode(.inline)
 

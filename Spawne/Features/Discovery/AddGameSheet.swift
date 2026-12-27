@@ -165,9 +165,8 @@ struct AddGameSheet: View {
             }
             .padding(24)
         }
-        .foregroundColor(.white)
+        .foregroundColor(PT.text)
         .background(PT.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(isSaving)

@@ -783,7 +783,7 @@ struct ProfileView: View {
                     .foregroundStyle(PT.textSecondary)
 
             } else if let libraryGames {
-                let favorites = libraryGames.filter(\.favorite)
+                let favorites = libraryGames.filter { $0.collection == "library" && $0.favorite }
 
                 if favorites.isEmpty {
                     Text("Tap a heart in Game Library to add a favorite.")
