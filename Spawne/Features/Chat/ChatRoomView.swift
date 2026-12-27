@@ -349,10 +349,8 @@ struct ChatRoomView: View {
                         .foregroundStyle(PT.highlight)
                         .frame(minHeight: 44, alignment: .topLeading)
                         .accessibilityHint("Shows the group member list")
-                } else if let activity {
-                    Text(activity.rawValue)
-                        .font(.subheadline)
-                        .foregroundStyle(activity.color)
+                } else if let peerID {
+                    SharedActivityLabel(userID: peerID, legacyActivity: activity?.rawValue ?? "")
                 }
             }
 
@@ -516,11 +514,7 @@ private struct ChatActivityLabel: View {
     @State private var activity: PlayerActivityStatus?
 
     var body: some View {
-        Group {
-            if let activity {
-                Text(activity.rawValue).font(.subheadline).foregroundStyle(activity.color)
-            }
-        }
+        SharedActivityLabel(userID: userID, legacyActivity: activity?.rawValue ?? "")
             .task(id: userID) {
                 activity = nil
                 for await latest in ChatService.shared.sharedActivity(for: userID) { activity = latest }

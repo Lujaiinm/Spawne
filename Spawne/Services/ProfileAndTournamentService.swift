@@ -94,40 +94,87 @@ final class ProfileAndTournamentService {
         return gamertag
     }
 
-    func synchronizeActivityStatus(_ selection: PlayerActivityStatus? = nil) async throws {
+    func synchronizeActivityStatus() async throws {
         let uid = try await AuthService.shared.signInIfNeeded()
         let user = db.collection("users").document(uid)
         let card = db.collection("spawnePlayersPublic").document(uid)
-
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
-                let profile = try transaction.getDocument(user).data() ?? [:]
-                let status = selection ?? (profile["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:))
-                guard let status else { return nil }
-
-                let shareStatus = profile["isPrivate"] as? Bool != true
-                let sharedFields = shareStatus ? try transaction.getDocument(card).data() : nil
-
-                if selection != nil {
-                    transaction.setData([
-                        "status": status.rawValue,
-                        "statusUpdatedAt": FieldValue.serverTimestamp()
-                    ], forDocument: user, merge: true)
-                }
-
-                if let sharedFields {
-                    let isPlaying = status == .inGame
-                    if sharedFields["activity"] as? String != status.rawValue ||
-                        sharedFields["isPlaying"] as? Bool != isPlaying {
-                        transaction.updateData(["activity": status.rawValue, "isPlaying": isPlaying], forDocument: card)
-                    }
-                }
-                return nil
+                let fields = try transaction.getDocument(user).data() ?? [:]
+                guard fields["status"] != nil else { return nil }
+                let shared = try transaction.getDocument(card).data()
+                let publicStatus = PlayerPresence(profile: fields)
+                    .publicCardStatus(isPrivate: fields["isPrivate"] as? Bool == true)
+                Self.updatePublicActivity(publicStatus, on: card, current: shared, in: transaction)
             } catch {
                 errorPointer?.pointee = error as NSError
-                return nil
             }
+            return nil
         }
+    }
+
+    // Returns false if the project can save preferences but cannot publish advanced status.
+    func saveActivityStatus(
+        _ selection: PlayerActivityStatus,
+        message: String,
+        visibility: ActivityVisibility,
+        durationMinutes: Int
+    ) async throws -> Bool {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let minutes = [30, 60, 240].contains(durationMinutes) ? durationMinutes : 0
+        let expiresAt = minutes == 0 ? nil : Date().addingTimeInterval(Double(minutes) * 60)
+        let presence: [String: Any] = [
+            "status": selection.rawValue,
+            "statusMessage": String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)),
+            "statusVisibility": visibility.rawValue,
+            "statusExpiresAt": expiresAt.map { Timestamp(date: $0) as Any } ?? NSNull()
+        ]
+
+        do {
+            try await writeActivityStatus(presence, durationMinutes: minutes, userID: uid, publish: true)
+            return true
+        } catch let error as NSError
+            where error.domain == FirestoreErrorDomain
+                && error.code == FirestoreErrorCode.Code.permissionDenied.rawValue {
+            guard AuthService.shared.currentUserId == uid else { throw CancellationError() }
+            try await writeActivityStatus(presence, durationMinutes: minutes, userID: uid, publish: false)
+            return visibility == .nobody || (visibility == .everyone && minutes == 0 && message.isEmpty)
+        }
+    }
+
+    private func writeActivityStatus(
+        _ presence: [String: Any], durationMinutes: Int, userID: String, publish: Bool
+    ) async throws {
+        let user = db.collection("users").document(userID)
+        let card = db.collection("spawnePlayersPublic").document(userID)
+        let sharedPresence = db.collection("playerPresence").document(userID)
+        var ownerFields = presence
+        ownerFields["statusDurationMinutes"] = durationMinutes
+        ownerFields["statusUpdatedAt"] = FieldValue.serverTimestamp()
+
+        _ = try await db.runTransaction { [ownerFields] transaction, errorPointer in
+            do {
+                let profile = try transaction.getDocument(user).data() ?? [:]
+                let shared = try transaction.getDocument(card).data()
+                let publicStatus = PlayerPresence(profile: presence)
+                    .publicCardStatus(isPrivate: profile["isPrivate"] as? Bool == true)
+                transaction.setData(ownerFields, forDocument: user, merge: true)
+                if publish { transaction.setData(presence, forDocument: sharedPresence) }
+                Self.updatePublicActivity(publicStatus, on: card, current: shared, in: transaction)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+    }
+
+    private nonisolated static func updatePublicActivity(
+        _ status: String, on card: DocumentReference, current: [String: Any]?, in transaction: Transaction
+    ) {
+        guard let current else { return }
+        let isPlaying = status == PlayerActivityStatus.inGame.rawValue
+        guard current["activity"] as? String != status || current["isPlaying"] as? Bool != isPlaying else { return }
+        transaction.updateData(["activity": status, "isPlaying": isPlaying], forDocument: card)
     }
 
     func loadTournaments() async throws -> [TournamentModel] {

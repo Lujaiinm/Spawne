@@ -74,7 +74,8 @@ struct DiscoverView: View {
         ) -> [Game] {
             snapshot.documents.compactMap { document in
                 let data = document.data()
-                guard let name = data["name"] as? String,
+                guard !isLegacySample(documentID: document.documentID, data: data),
+                      let name = data["name"] as? String,
                       let initials = data["initials"] as? String
                 else {
                     return nil
@@ -100,6 +101,24 @@ struct DiscoverView: View {
                     == .orderedAscending
             }
         }
+        // Earlier builds seeded these exact account-scoped rows into Firestore.
+        private static func isLegacySample(documentID: String, data: [String: Any]) -> Bool {
+            let samples: [String: (String, String, Int)] = [
+                "VAL": ("Valorant", "Playing now", 42),
+                "OW": ("Overwatch 2", "18h played", 18),
+                "FN": ("Fortnite", "11h played", 11),
+                "RL": ("Rocket League", "8h played", 8)
+            ]
+            guard let owner = data["userId"] as? String,
+                  let initials = data["initials"] as? String,
+                  let (name, status, hours) = samples[initials],
+                  data["rawgId"] == nil else { return false }
+            return documentID == "\(owner)_\(initials)"
+                && data["name"] as? String == name
+                && data["status"] as? String == status
+                && data["hours"] as? Int == hours
+        }
+
         // Game cover colors
         var colors: [Color] {
             switch initials {
