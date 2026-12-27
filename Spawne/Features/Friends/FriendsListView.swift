@@ -145,9 +145,16 @@ struct FriendsListView: View {
                     if results.isEmpty {
                         emptyState
                     } else if filter == .friends {
-                        section("Playing", players: results.filter(\.isPlaying))
-                        // A non-playing public card is not proof of online presence.
-                        section("Other friends", players: results.filter { !$0.isPlaying })
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let playing = results.filter {
+                                social.presenceByID[$0.id]?.displayStatus(at: context.date) == .inGame
+                            }
+                            let playingIDs = Set(playing.map(\.id))
+                            VStack(alignment: .leading, spacing: 8) {
+                                section("Playing", players: playing)
+                                section("Other friends", players: results.filter { !playingIDs.contains($0.id) })
+                            }
+                        }
                     } else {
                         ForEach(results) { player in playerRow(player) }
                     }
@@ -299,7 +306,7 @@ struct FriendsListView: View {
 
     @ViewBuilder private func section(_ title: String, players: [Player]) -> some View {
         if !players.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.headline).padding(.bottom, 4)
                 ForEach(players) { player in playerRow(player) }
             }.padding(.top, 8)
@@ -314,8 +321,11 @@ struct FriendsListView: View {
                     .frame(width: 42, height: 42).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(player.name).font(.subheadline.bold())
-                    Text((player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle) + (player.activity.isEmpty ? "" : " · \(player.activity)"))
+                    Text(player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle)
                         .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
+                    if !player.handle.isEmpty {
+                        PresenceStatusText(presence: social.presenceByID[player.id])
+                    }
                     if follow.isReady, let status = followStatus(for: player) {
                         Text(status)
                             .font(.caption.weight(.semibold))

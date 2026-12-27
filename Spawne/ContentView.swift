@@ -123,13 +123,14 @@ struct ContentView: View {
                 }
             }
             .task {
-                // Synchronize existing activity statuses.
-                try? await ProfileAndTournamentService.shared
-                    .synchronizeActivityStatus()
+                if phase == .active {
+                    ActivityPresenceController.shared.enterForeground()
+                }
             }
             .onChange(of: phase) { _, newPhase in
                 switch newPhase {
                 case .active:
+                    ActivityPresenceController.shared.enterForeground()
                     store.refreshDay()
 
                     Task {
@@ -137,7 +138,11 @@ struct ContentView: View {
                         await screenTime.refresh()
                     }
 
-                case .inactive, .background:
+                case .inactive:
+                    screenTime.stopTracking()
+
+                case .background:
+                    ActivityPresenceController.shared.leaveForeground()
                     screenTime.stopTracking()
 
                 @unknown default:
@@ -188,9 +193,9 @@ struct ContentView: View {
                 Text(store.issue ?? "")
             }
             .onDisappear {
+                ActivityPresenceController.shared.leaveForeground()
                 screenTime.stopTracking()
             }
-            .preferredColorScheme(.dark)
     }
 }
 

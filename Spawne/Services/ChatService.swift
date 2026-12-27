@@ -193,20 +193,8 @@ final class ChatService {
         }
     }
 
-    func sharedActivity(for userID: String) -> AsyncStream<PlayerActivityStatus?> {
-        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
-            let listener = database.collection("spawnePlayersPublic").document(userID)
-                .addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
-                    if error != nil {
-                        stream.yield(nil)
-                        return
-                    }
-                    guard let snapshot, !snapshot.metadata.isFromCache else { return }
-                    stream.yield((snapshot.data()?["activity"] as? String).flatMap(PlayerActivityStatus.init(rawValue:)))
-                }
-            let observation = ChatObservation(listener)
-            stream.onTermination = { _ in Task { @MainActor in observation.remove() } }
-        }
+    func sharedActivity(for userID: String) -> AsyncStream<PlayerPresence?> {
+        PlayerPresence.updates(for: userID)
     }
 
     // MARK: Start a conversation
@@ -236,7 +224,7 @@ final class ChatService {
                     throw ChatStartError.publicProfileRequired
                 }
                 if try !transaction.getDocument(directory).exists {
-                    let activity = fields["status"] as? String ?? ""
+                    let activity = ""
                     transaction.setData([
                         "name": identity.name,
                         "handle": identity.handle,

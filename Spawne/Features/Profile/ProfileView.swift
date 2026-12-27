@@ -19,7 +19,11 @@ struct ProfileView: View {
     @State private var libraryError: String?
     @State private var libraryListener: ListenerRegistration?
     @State private var librarySession = UUID()
-    @State private var activityStatus: PlayerActivityStatus = .online
+    @State private var activityStatus: PlayerActivityStatus = .offline
+    @State private var activityPresence: PlayerPresence?
+    @State private var activityListener: ListenerRegistration?
+    @State private var activitySession = UUID()
+    @State private var activityExpiresAt: Date?
 
     // Screen-Time Guardian
     @State private var dailyLimit = 3.0
@@ -106,8 +110,18 @@ struct ProfileView: View {
             .task {
                 await observeLibrary()
             }
+            .task {
+                await observeActivity()
+                while !Task.isCancelled {
+                    if let activityPresence { activityStatus = activityPresence.effectiveStatus }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                }
+            }
             .onDisappear {
                 guardianSaveTask?.cancel()
+                activitySession = UUID()
+                activityListener?.remove()
+                activityListener = nil
 
                 librarySession = UUID()
                 libraryListener?.remove()
@@ -149,10 +163,6 @@ struct ProfileView: View {
 
             let data = document.data() ?? [:]
 
-            if let savedStatus = data["status"] as? String,
-               let status = PlayerActivityStatus(rawValue: savedStatus) {
-                activityStatus = status
-            }
 
             if let savedLimit = data["dailyScreenTimeLimit"] as? Double {
                 dailyLimit = min(max(savedLimit, 1), 8)
@@ -172,6 +182,30 @@ struct ProfileView: View {
                 "Error loading profile settings: \(error.localizedDescription)"
             )
         }
+    }
+
+    @MainActor
+    private func observeActivity() async {
+        activityListener?.remove()
+        activityPresence = nil
+        activityStatus = .offline
+        activityExpiresAt = nil
+        let token = UUID()
+        activitySession = token
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            guard !Task.isCancelled, activitySession == token else { return }
+            activityListener = Firestore.firestore().collection("users").document(uid)
+                .addSnapshotListener { snapshot, error in
+                    let presence = snapshot.flatMap { $0.data() }.map { PlayerPresence(profile: $0) }
+                    Task { @MainActor in
+                        guard activitySession == token, AuthService.shared.currentUserId == uid else { return }
+                        activityPresence = error == nil ? presence : nil
+                        activityStatus = activityPresence?.effectiveStatus ?? .offline
+                        activityExpiresAt = activityPresence?.expiresAt
+                    }
+                }
+        } catch { print("Unable to observe activity: \(error.localizedDescription)") }
     }
 
     // MARK: - Schedule Guardian Save
@@ -308,8 +342,14 @@ struct ProfileView: View {
                         .foregroundColor(PT.textSecondary)
                 }
 
-                StatusBadgeView(status: activityStatus)
-                    .padding(.top, 2)
+                if activityPresence != nil {
+                    StatusBadgeView(status: activityStatus)
+                        .padding(.top, 2)
+                } else {
+                    Text("Checking activity…")
+                        .font(.caption)
+                        .foregroundStyle(PT.textSecondary)
+                }
 
                 if profile.bio.isEmpty {
                     Button {
@@ -423,7 +463,8 @@ struct ProfileView: View {
 
                 NavigationLink {
                     ActivityStatusView(
-                        selectedStatus: $activityStatus
+                        selectedStatus: $activityStatus,
+                        statusExpiresAt: $activityExpiresAt
                     )
                 } label: {
                     overviewRow(
@@ -434,7 +475,7 @@ struct ProfileView: View {
                             blue: 212/255
                         ),
                         "Activity status",
-                        activityStatus.rawValue
+                        activityPresence == nil ? "Checking…" : activityStatus.rawValue
                     )
                 }
                 .buttonStyle(.plain)
@@ -744,9 +785,7 @@ struct ProfileView: View {
                 for: uid
             ).addSnapshotListener { snapshot, error in
 
-                let games = snapshot.map(
-                    DiscoverView.Game.fromLibrarySnapshot
-                )
+                let games = snapshot.map { DiscoverView.Game.ownedGames(from: $0) }
 
                 let message = error?.localizedDescription
 
@@ -783,7 +822,7 @@ struct ProfileView: View {
                     .foregroundStyle(PT.textSecondary)
 
             } else if let libraryGames {
-                let favorites = libraryGames.filter(\.favorite)
+                let favorites = libraryGames.filter { $0.collection == "library" && $0.favorite }
 
                 if favorites.isEmpty {
                     Text("Tap a heart in Game Library to add a favorite.")

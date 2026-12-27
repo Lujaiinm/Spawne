@@ -5,6 +5,7 @@ struct AccountSettingsView: View {
     @State private var isGuest = AuthService.shared.isGuest
     @State private var showLink = false
     @State private var confirmingSignOut = false
+    @State private var signingOut = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -43,6 +44,7 @@ struct AccountSettingsView: View {
                 Button("Sign out", role: .destructive) {
                     confirmingSignOut = true
                 }
+                .disabled(signingOut)
                 if let errorMessage {
                     Text(errorMessage).foregroundStyle(.pink)
                 }
@@ -62,10 +64,17 @@ struct AccountSettingsView: View {
                 Button("Add email login") { showLink = true }
             } else {
                 Button("Sign out", role: .destructive) {
-                    do {
-                        try AuthService.shared.signOut()
-                    } catch {
-                        errorMessage = error.localizedDescription
+                    guard !signingOut else { return }
+                    signingOut = true
+                    Task {
+                        await ActivityPresenceController.shared.prepareForSignOut()
+                        do {
+                            try AuthService.shared.signOut()
+                        } catch {
+                            errorMessage = error.localizedDescription
+                            ActivityPresenceController.shared.enterForeground()
+                        }
+                        signingOut = false
                     }
                 }
             }
