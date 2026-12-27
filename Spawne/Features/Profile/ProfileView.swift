@@ -20,6 +20,7 @@ struct ProfileView: View {
     @State private var libraryListener: ListenerRegistration?
     @State private var librarySession = UUID()
     @State private var activityStatus: PlayerActivityStatus = .online
+    @State private var activityExpiresAt: Date?
 
     // Screen-Time Guardian
     @State private var dailyLimit = 3.0
@@ -106,6 +107,13 @@ struct ProfileView: View {
             .task {
                 await observeLibrary()
             }
+            .task(id: activityExpiresAt) {
+                guard let expiry = activityExpiresAt else { return }
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+                activityStatus = .offline
+                activityExpiresAt = nil
+            }
             .onDisappear {
                 guardianSaveTask?.cancel()
 
@@ -149,10 +157,9 @@ struct ProfileView: View {
 
             let data = document.data() ?? [:]
 
-            if let savedStatus = data["status"] as? String,
-               let status = PlayerActivityStatus(rawValue: savedStatus) {
-                activityStatus = status
-            }
+            let presence = PlayerPresence(profile: data)
+            activityStatus = presence.effectiveStatus
+            activityExpiresAt = presence.expiresAt
 
             if let savedLimit = data["dailyScreenTimeLimit"] as? Double {
                 dailyLimit = min(max(savedLimit, 1), 8)
@@ -423,7 +430,8 @@ struct ProfileView: View {
 
                 NavigationLink {
                     ActivityStatusView(
-                        selectedStatus: $activityStatus
+                        selectedStatus: $activityStatus,
+                        statusExpiresAt: $activityExpiresAt
                     )
                 } label: {
                     overviewRow(
@@ -783,7 +791,7 @@ struct ProfileView: View {
                     .foregroundStyle(PT.textSecondary)
 
             } else if let libraryGames {
-                let favorites = libraryGames.filter(\.favorite)
+                let favorites = libraryGames.filter { $0.collection == "library" && $0.favorite }
 
                 if favorites.isEmpty {
                     Text("Tap a heart in Game Library to add a favorite.")

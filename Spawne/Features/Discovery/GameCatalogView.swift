@@ -185,9 +185,8 @@ struct GameCatalogView: View {
             .padding(20)
             .padding(.bottom, 90)
         }
-        .foregroundColor(.white)
+        .foregroundColor(PT.text)
         .background(PT.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .navigationTitle("Game Catalog")
         .navigationBarTitleDisplayMode(.inline)
 
@@ -320,7 +319,7 @@ struct GameCatalogView: View {
                     Text(game.name)
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .lineLimit(2)
 
                     Text(game.genres?.first?.name ?? "Game")

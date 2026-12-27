@@ -190,7 +190,6 @@ struct ContentView: View {
             .onDisappear {
                 screenTime.stopTracking()
             }
-            .preferredColorScheme(.dark)
     }
 }
 

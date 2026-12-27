@@ -299,7 +299,7 @@ struct FriendsListView: View {
 
     @ViewBuilder private func section(_ title: String, players: [Player]) -> some View {
         if !players.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.headline).padding(.bottom, 4)
                 ForEach(players) { player in playerRow(player) }
             }.padding(.top, 8)
@@ -314,8 +314,11 @@ struct FriendsListView: View {
                     .frame(width: 42, height: 42).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(player.name).font(.subheadline.bold())
-                    Text((player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle) + (player.activity.isEmpty ? "" : " · \(player.activity)"))
+                    Text(player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle)
                         .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
+                    if !player.handle.isEmpty {
+                        SharedActivityLabel(userID: player.id, legacyActivity: player.activity)
+                    }
                     if follow.isReady, let status = followStatus(for: player) {
                         Text(status)
                             .font(.caption.weight(.semibold))
