@@ -1,0 +1,48 @@
+// Add inside match /databases/{database}/documents.
+// Public cards must not expose raw presence; read status from this protected document.
+match /playerPresence/{owner} {
+  function matchesOwner(own, pres) {
+    return pres.status == own.get('status', '')
+      && pres.statusMessage == own.get('statusMessage', '')
+      && pres.statusVisibility == own.get('statusVisibility', 'Nobody')
+      && pres.statusExpiresAt == own.get('statusExpiresAt', null)
+      && pres.get('statusSessionExpiresAt', null) == own.get('statusSessionExpiresAt', null);
+  }
+
+  function isMutualFriend(viewer) {
+    let own = /databases/$(database)/documents/users/$(owner)/connections/$(viewer);
+    let theirs = /databases/$(database)/documents/users/$(viewer)/connections/$(owner);
+    return exists(own) && exists(theirs)
+      && get(own).data.state == 'friend' && get(theirs).data.state == 'friend';
+  }
+
+  function visibleTo(viewer) {
+    let profile = get(/databases/$(database)/documents/users/$(owner)).data;
+    return exists(/databases/$(database)/documents/spawnePlayersPublic/$(owner))
+      && !profile.get('isPrivate', false)
+      && matchesOwner(profile, resource.data)
+      && (resource.data.statusVisibility == 'Everyone'
+        || (resource.data.statusVisibility == 'Friends only' && isMutualFriend(viewer)));
+  }
+
+  function validPresence(data) {
+    let required = ['status', 'statusMessage', 'statusVisibility', 'statusExpiresAt'];
+    return data.keys().hasAll(required)
+      && data.keys().hasOnly(['status', 'statusMessage', 'statusVisibility', 'statusExpiresAt', 'statusSessionExpiresAt'])
+      && data.status in ['Online', 'In-Game', 'Away', 'Offline']
+      && data.statusMessage is string && data.statusMessage.size() <= 60
+      && data.statusVisibility in ['Everyone', 'Friends only', 'Nobody']
+      && (data.statusExpiresAt == null || data.statusExpiresAt is timestamp)
+      && (data.get('statusSessionExpiresAt', null) == null || data.statusSessionExpiresAt is timestamp);
+  }
+
+  allow get: if request.auth != null
+    && (request.auth.uid == owner || visibleTo(request.auth.uid));
+  allow create, update: if request.auth != null && request.auth.uid == owner
+    && validPresence(request.resource.data)
+    && matchesOwner(
+      getAfter(/databases/$(database)/documents/users/$(owner)).data,
+      request.resource.data
+    );
+  allow delete: if request.auth != null && request.auth.uid == owner;
+}
