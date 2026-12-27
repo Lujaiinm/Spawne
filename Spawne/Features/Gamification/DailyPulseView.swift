@@ -97,7 +97,6 @@ struct DailyDropView: View {
             }
         }
         .sensoryFeedback(.success, trigger: store.latestScoredDay)
-        .preferredColorScheme(.dark)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -123,7 +122,7 @@ struct DailyDropView: View {
                         .foregroundColor(PT.flame.opacity(0.9))
                     Text(dayText(store.streakCount))
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .contentTransition(.numericText())
                     Text("Best: \(dayText(store.bestStreakCount))")
                         .font(.system(size: 10))
@@ -145,7 +144,7 @@ struct DailyDropView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Rectangle()
-                .fill(Color.white.opacity(0.08))
+                .fill(PT.text.opacity(0.08))
                 .frame(height: 1)
 
             HStack(spacing: 6) {
@@ -228,7 +227,7 @@ struct DailyDropView: View {
                 .fill(isComplete ? PT.success.opacity(0.22) : Color.clear)
             Circle()
                 .stroke(
-                    isComplete ? PT.success.opacity(0.7) : (isNext ? PT.accent : Color.white.opacity(0.15)),
+                    isComplete ? PT.success.opacity(0.7) : (isNext ? PT.accent : PT.text.opacity(0.15)),
                     lineWidth: isNext ? 1.5 : 1
                 )
 
@@ -270,7 +269,7 @@ struct DailyDropView: View {
 
             Text(question.prompt)
                 .font(.system(size: 21, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .id(question.id)
@@ -310,9 +309,9 @@ struct DailyDropView: View {
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .frame(width: 48, height: 48)
-                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.07)))
+                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(PT.text.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
@@ -340,7 +339,7 @@ struct DailyDropView: View {
         HStack(spacing: 6) {
             ForEach(questions.indices, id: \.self) { index in
                 Capsule()
-                    .fill(index == step ? PT.accent : (choices[index] != nil ? PT.accent.opacity(0.45) : Color.white.opacity(0.1)))
+                    .fill(index == step ? PT.accent : (choices[index] != nil ? PT.accent.opacity(0.45) : PT.text.opacity(0.1)))
                     .frame(height: 4)
             }
         }
@@ -364,23 +363,23 @@ struct DailyDropView: View {
             fill = PT.danger.opacity(0.12)
             stroke = PT.danger.opacity(0.6)
         case .neutral:
-            fill = isSelected ? PT.accent.opacity(0.18) : Color.white.opacity(0.02)
+            fill = isSelected ? PT.accent.opacity(0.18) : PT.text.opacity(0.02)
             stroke = isSelected ? PT.accent : PT.stroke
         }
 
         return HStack(spacing: 12) {
             Text(letter)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(PT.text.opacity(0.85))
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
+                        .fill(PT.text.opacity(0.07))
                 )
 
             Text(text)
                 .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .multilineTextAlignment(.leading)
 
             Spacer()
@@ -415,7 +414,7 @@ struct DailyDropView: View {
             ProgressView().tint(PT.accent)
             Text("Answers locked")
                 .font(.system(size: 16, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
             Text("Spawne's server is checking your answers. This only takes a moment, and it finishes automatically if you close the app.")
                 .font(.system(size: 12))
                 .foregroundColor(PT.textSecondary)
@@ -438,7 +437,7 @@ struct DailyDropView: View {
                         .foregroundColor(record.correctCount > 0 ? PT.success : PT.textSecondary)
                     Text("+\(record.score) SP")
                         .font(.system(size: 34, weight: .heavy))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .contentTransition(.numericText())
                 }
                 Spacer()
@@ -465,7 +464,7 @@ struct DailyDropView: View {
                 }
             }
             .padding(12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(PT.text.opacity(0.04)))
 
             ForEach(Array(questions.enumerated()), id: \.element.id) { index, question in
                 answerReview(index: index, question: question, record: record, key: key)
@@ -486,7 +485,7 @@ struct DailyDropView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text("\(index + 1). \(question.prompt)")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let chosen {
@@ -549,7 +548,7 @@ struct DailyDropView: View {
             HStack {
                 Text("Last 4 weeks")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Spacer()
                 Text("\(days.filter { store.history[$0]?.scored == true }.count) of 28 days played")
                     .font(.system(size: 10, weight: .semibold))
@@ -577,9 +576,9 @@ struct DailyDropView: View {
     private func calendarCell(_ day: Int) -> some View {
         let record = store.history[day]
         let fill: Color = {
-            guard let record, record.scored else { return Color.white.opacity(0.04) }
+            guard let record, record.scored else { return PT.text.opacity(0.04) }
             if record.isPerfect { return PT.accent }
-            return record.correctCount > 0 ? PT.accent.opacity(0.35) : Color.white.opacity(0.12)
+            return record.correctCount > 0 ? PT.accent.opacity(0.35) : PT.text.opacity(0.12)
         }()
 
         return ZStack {
@@ -590,13 +589,13 @@ struct DailyDropView: View {
             if record?.shieldUsed == true {
                 Image(systemName: "shield.fill")
                     .font(.system(size: 8))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(3)
             }
             Text(Self.dayOfMonth(day))
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundColor(.white.opacity(record?.scored == true ? 0.95 : 0.4))
+                .foregroundColor(PT.text.opacity(record?.scored == true ? 0.95 : 0.4))
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement(children: .ignore)
@@ -643,7 +642,7 @@ struct DailyDropView: View {
         } label: {
             Label("How scoring works", systemImage: "info.circle")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
         }
         .tint(PT.textSecondary)
         .padding(16)

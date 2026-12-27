@@ -330,18 +330,18 @@ struct TournamentView: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    Circle().fill(PT.accent).frame(width: 6, height: 6)
+                    Circle().fill(PT.theme.secondaryAccentColor).frame(width: 6, height: 6)
                     Text(tournament.acceptsRegistration
                          ? (tournament.registeredUserIds.count < tournament.maxTeams ? "REGISTRATION OPEN" : "FULL")
                          : tournament.status.uppercased())
                         .font(.system(size: 9, weight: .bold))
                         .tracking(1.0)
-                        .foregroundColor(PT.accent)
+                        .foregroundColor(PT.theme.secondaryAccentColor)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(Color.black.opacity(0.35)))
-                .overlay(Capsule().stroke(PT.accent.opacity(0.4), lineWidth: 1))
+                .overlay(Capsule().stroke(PT.theme.secondaryAccentColor.opacity(0.4), lineWidth: 1))
 
                 Spacer()
 
@@ -399,7 +399,7 @@ struct TournamentView: View {
                 Text(caption).font(.system(size: 9)).foregroundColor(PT.textSecondary)
                 Text(value)
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -422,7 +422,7 @@ struct TournamentView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Registration confirmed")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                     Text(tournament.title)
                         .font(.system(size: 10))
                         .foregroundColor(PT.textSecondary)
@@ -445,7 +445,7 @@ struct TournamentView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("How it works")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .padding(.top, 10)
 
             stepRow("01", "Pick a tournament", "Check the game, start time, and available places.")
@@ -467,7 +467,7 @@ struct TournamentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundColor(PT.textSecondary)

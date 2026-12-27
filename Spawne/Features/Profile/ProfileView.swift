@@ -7,6 +7,8 @@ import UIKit
 
 struct ProfileView: View {
     @ObservedObject private var dropStore = DropStore.shared
+    @ObservedObject private var screenTime = ScreenTimeTracker.shared
+
     @State private var profile = UserProfileModel()
     @State private var profileLoaded = false
     @State private var profileError: String?
@@ -36,20 +38,29 @@ struct ProfileView: View {
                     PTHeader(
                         caption: "Player card",
                         title: "Profile",
-                        action: (label: "Account settings", icon: "gearshape", perform: { showAccount = true })
+                        action: (
+                            label: "Account settings",
+                            icon: "gearshape",
+                            perform: { showAccount = true }
+                        )
                     )
 
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 28) {
                             playerCard
+
                             if let profileError {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(profileError)
                                         .foregroundColor(PT.danger)
-                                    Button("Retry") { Task { await loadProfile() } }
-                                        .tint(PT.accent)
+
+                                    Button("Retry") {
+                                        Task { await loadProfile() }
+                                    }
+                                    .tint(PT.accent)
                                 }
                             }
+
                             playerOverview
                             favoriteGames
                         }
@@ -64,7 +75,7 @@ struct ProfileView: View {
                 EditProfileView(profile: $profile)
             }
             .navigationDestination(isPresented: $showAccount) {
-                AccountSettingsView { profile.gamertag = $0 }
+                AccountSettingsView()
             }
             .sheet(isPresented: $showGuardian) {
                 NavigationStack {
@@ -72,31 +83,50 @@ struct ProfileView: View {
                         screenTimeGuardian
                             .padding(20)
                     }
-                    .background { PTBackground() }
+                    .background {
+                        PTBackground()
+                    }
                     .navigationTitle("Screen-Time Guardian")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showGuardian = false }
+                            Button("Done") {
+                                showGuardian = false
+                            }
                         }
                     }
                 }
             }
-            .task { await loadProfile() }
-            .task { await loadProfileSettings() }
-            .task { await observeLibrary() }
+            .task {
+                await loadProfile()
+            }
+            .task {
+                await loadProfileSettings()
+            }
+            .task {
+                await observeLibrary()
+            }
             .onDisappear {
+                guardianSaveTask?.cancel()
+
                 librarySession = UUID()
                 libraryListener?.remove()
                 libraryListener = nil
             }
-            .onChange(of: dailyLimit) { _, _ in scheduleGuardianSave() }
-            .onChange(of: guardianEnabled) { _, _ in scheduleGuardianSave() }
+            .onChange(of: dailyLimit) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: guardianEnabled) { _, _ in
+                scheduleGuardianSave()
+            }
         }
     }
 
+    // MARK: - Load Profile
+
     private func loadProfile() async {
         profileError = nil
+
         do {
             profile = try await ProfileAndTournamentService.shared.loadProfile()
             profileLoaded = true
@@ -105,6 +135,7 @@ struct ProfileView: View {
         }
     }
 
+    // MARK: - Load Profile Settings
 
     @MainActor
     private func loadProfileSettings() async {
@@ -136,11 +167,14 @@ struct ProfileView: View {
         } catch {
             guardianSettingsLoaded = true
             guardianError = "Couldn't load your settings."
-            print("Error loading profile settings: \(error.localizedDescription)")
+
+            print(
+                "Error loading profile settings: \(error.localizedDescription)"
+            )
         }
     }
 
-    // MARK: - Schedule Save
+    // MARK: - Schedule Guardian Save
 
     private func scheduleGuardianSave() {
         guard guardianSettingsLoaded else { return }
@@ -156,7 +190,7 @@ struct ProfileView: View {
         }
     }
 
-    // MARK: - Save Screen-Time Settings
+    // MARK: - Save Guardian Settings
 
     @MainActor
     private func saveGuardianSettings() async {
@@ -165,27 +199,19 @@ struct ProfileView: View {
         isSavingGuardian = true
         guardianError = nil
 
-        do {
-            let uid = try await AuthService.shared.signInIfNeeded()
+        await screenTime.updateSettings(
+            dailyLimit: dailyLimit,
+            enabled: guardianEnabled
+        )
 
-            try await Firestore.firestore()
-                .collection("users")
-                .document(uid)
-                .setData([
-                    "dailyScreenTimeLimit": dailyLimit,
-                    "guardianEnabled": guardianEnabled
-                ], merge: true)
-
-            isSavingGuardian = false
-
-        } catch {
-            isSavingGuardian = false
-            guardianError = "Couldn't save your settings. Please try again."
-            print("Error saving Screen-Time settings: \(error.localizedDescription)")
+        if let error = screenTime.loadError {
+            guardianError = error
         }
+
+        isSavingGuardian = false
     }
 
-    // MARK: Player card
+    // MARK: - Player Card
 
     private var playerCard: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -209,8 +235,16 @@ struct ProfileView: View {
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
-                                .background(profile.theme.tint, in: Circle())
-                                .overlay { Circle().strokeBorder(PT.card, lineWidth: 2) }
+                                .background(
+                                    profile.theme.tint,
+                                    in: Circle()
+                                )
+                                .overlay {
+                                    Circle().strokeBorder(
+                                        dropStore.theme.cardColor,
+                                        lineWidth: 2
+                                    )
+                                }
                                 .offset(x: 3, y: 3)
                         }
                     }
@@ -218,7 +252,11 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!profileLoaded)
-                .accessibilityLabel(profile.avatarURL?.isEmpty != false ? "Add profile photo" : "Edit profile photo")
+                .accessibilityLabel(
+                    profile.avatarURL?.isEmpty != false
+                    ? "Add profile photo"
+                    : "Edit profile photo"
+                )
                 .offset(y: -44)
 
                 Spacer()
@@ -231,8 +269,12 @@ struct ProfileView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .background(Capsule().fill(Color.white.opacity(0.06)))
-                        .overlay(Capsule().stroke(PT.stroke, lineWidth: 1))
+                        .background(
+                            Capsule().fill(Color.white.opacity(0.06))
+                        )
+                        .overlay {
+                            Capsule().stroke(PT.stroke, lineWidth: 1)
+                        }
                 }
                 .disabled(!profileLoaded)
                 .padding(.top, 6)
@@ -242,16 +284,24 @@ struct ProfileView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(profile.displayName.isEmpty ? "Player" : profile.displayName)
-                        .font(.system(size: 28, weight: .bold))
-                        .foregroundColor(.white)
+                    Text(
+                        profile.displayName.isEmpty
+                        ? "Player"
+                        : profile.displayName
+                    )
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(.white)
 
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(PT.verified)
                 }
 
-                let subtitle = [profile.gamertag, profile.location].filter { !$0.isEmpty }
+                let subtitle = [
+                    profile.gamertag,
+                    profile.location
+                ].filter { !$0.isEmpty }
+
                 if !subtitle.isEmpty {
                     Text(subtitle.joined(separator: " · "))
                         .font(.system(size: 15))
@@ -289,7 +339,10 @@ struct ProfileView: View {
             if !profile.showcaseBadges.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
-                        ForEach(profile.showcaseBadges, id: \.self) { badge in
+                        ForEach(
+                            profile.showcaseBadges,
+                            id: \.self
+                        ) { badge in
                             Label(badge, systemImage: "medal")
                                 .font(.caption)
                                 .foregroundStyle(profile.theme.tint)
@@ -303,24 +356,35 @@ struct ProfileView: View {
             statsRow
                 .padding(16)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .ptCard(radius: 28, stroke: profile.theme.tint.opacity(0.45))
+        .clipShape(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+        )
+        .ptCard(
+            radius: 28,
+            stroke: profile.theme.tint.opacity(0.45)
+        )
     }
 
     private var statsRow: some View {
         ProfileFriendsStats()
-        .frame(height: 58)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .frame(height: 58)
+            .background(
+                RoundedRectangle(
+                    cornerRadius: 16,
+                    style: .continuous
+                )
                 .fill(Color.white.opacity(0.03))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(
+                    cornerRadius: 16,
+                    style: .continuous
+                )
                 .stroke(PT.stroke, lineWidth: 1)
-        )
+            )
     }
 
-    // MARK: Player overview
+    // MARK: - Player Overview
 
     private var playerOverview: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -358,11 +422,17 @@ struct ProfileView: View {
                 divider
 
                 NavigationLink {
-                    ActivityStatusView(selectedStatus: $activityStatus)
+                    ActivityStatusView(
+                        selectedStatus: $activityStatus
+                    )
                 } label: {
                     overviewRow(
                         "circle.lefthalf.filled",
-                        Color(red: 0, green: 245/255, blue: 212/255),
+                        Color(
+                            red: 0,
+                            green: 245/255,
+                            blue: 212/255
+                        ),
                         "Activity status",
                         activityStatus.rawValue
                     )
@@ -436,10 +506,12 @@ struct ProfileView: View {
         .frame(height: 62)
     }
 
-    // MARK: Screen-Time Guardian
+    // MARK: - Screen-Time Guardian
 
     private var screenTimeGuardian: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 18) {
+
+            // Header
             HStack(spacing: 10) {
                 Image(systemName: "clock.fill")
                     .foregroundColor(PT.accent)
@@ -465,6 +537,96 @@ struct ProfileView: View {
                 .font(.system(size: 12))
                 .foregroundColor(PT.textSecondary)
 
+            // Today's Usage
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Today's Usage")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+
+                    Spacer()
+
+                    Text(screenTime.formattedUsage)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(PT.accent)
+                        .monospacedDigit()
+                }
+
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.08))
+
+                        Capsule()
+                            .fill(
+                                screenTime.hasReachedLimit
+                                ? PT.danger
+                                : PT.accent
+                            )
+                            .frame(
+                                width: geometry.size.width
+                                * min(max(screenTime.progress, 0), 1)
+                            )
+                    }
+                }
+                .frame(height: 9)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Daily limit")
+                            .font(.system(size: 10))
+                            .foregroundColor(PT.textSecondary)
+
+                        Text(screenTime.formattedLimit)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+
+                    Spacer()
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("Remaining")
+                            .font(.system(size: 10))
+                            .foregroundColor(PT.textSecondary)
+
+                        Text(screenTime.formattedRemaining)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(
+                                screenTime.hasReachedLimit
+                                ? PT.danger
+                                : PT.accent
+                            )
+                    }
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.white.opacity(0.035))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(PT.stroke, lineWidth: 1)
+            }
+
+            if screenTime.hasReachedLimit && guardianEnabled {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(PT.danger)
+
+                    Text("You've reached your daily gaming limit. Consider taking a break.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.white)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    PT.danger.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 12)
+                )
+            }
+
+            // Daily Limit
             HStack {
                 Text("Daily Screen-Time Limit")
                     .font(.system(size: 13, weight: .medium))
@@ -495,6 +657,7 @@ struct ProfileView: View {
 
             divider
 
+            // Enable Guardian
             Toggle(isOn: $guardianEnabled) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Enable Guardian")
@@ -519,47 +682,91 @@ struct ProfileView: View {
                 .foregroundColor(.red)
             }
 
-            HStack(spacing: 8) {
+            if let loadError = screenTime.loadError {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.circle.fill")
+
+                    Text(loadError)
+                        .font(.system(size: 11))
+                }
+                .foregroundColor(.red)
+            }
+
+            // Explanation
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "info.circle.fill")
                     .foregroundColor(PT.accent)
 
-                Text("Your preferences are saved to your account. Actual device usage tracking requires Apple's Screen Time permissions.")
+                Text("Spawne tracks time spent inside the app while it is open. It does not monitor or block other apps on your device.")
                     .font(.system(size: 11))
                     .foregroundColor(PT.textSecondary)
             }
         }
         .padding(16)
         .ptCard(radius: 20)
+        .task {
+            await screenTime.refresh()
+        }
     }
 
-    // MARK: Favorite games
+    // MARK: - Favorite Games
 
     private var librarySubtitle: String {
-        if libraryError != nil { return "Open library to retry" }
-        guard let count = libraryGames?.count else { return "Loading library…" }
-        return count == 1 ? "1 game in your library" : "\(count) games in your library"
+        if libraryError != nil {
+            return "Open library to retry"
+        }
+
+        guard let count = libraryGames?.count else {
+            return "Loading library…"
+        }
+
+        return count == 1
+        ? "1 game in your library"
+        : "\(count) games in your library"
     }
 
     private func observeLibrary() async {
         libraryListener?.remove()
         libraryError = nil
+
         let session = UUID()
         librarySession = session
 
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-            guard !Task.isCancelled, librarySession == session else { return }
-            libraryListener = DiscoverView.Game.libraryQuery(for: uid).addSnapshotListener { snapshot, error in
-                let games = snapshot.map(DiscoverView.Game.fromLibrarySnapshot)
+
+            guard !Task.isCancelled,
+                  librarySession == session else {
+                return
+            }
+
+            libraryListener = DiscoverView.Game.libraryQuery(
+                for: uid
+            ).addSnapshotListener { snapshot, error in
+
+                let games = snapshot.map(
+                    DiscoverView.Game.fromLibrarySnapshot
+                )
+
                 let message = error?.localizedDescription
+
                 Task { @MainActor in
-                    guard librarySession == session, AuthService.shared.currentUserId == uid else { return }
+                    guard librarySession == session,
+                          AuthService.shared.currentUserId == uid else {
+                        return
+                    }
+
                     libraryGames = games
                     libraryError = message
                 }
             }
+
         } catch {
-            guard !Task.isCancelled, librarySession == session else { return }
+            guard !Task.isCancelled,
+                  librarySession == session else {
+                return
+            }
+
             libraryGames = nil
             libraryError = error.localizedDescription
         }
@@ -574,20 +781,28 @@ struct ProfileView: View {
             if libraryError != nil {
                 Text("Couldn’t load favorite games.")
                     .foregroundStyle(PT.textSecondary)
+
             } else if let libraryGames {
                 let favorites = libraryGames.filter(\.favorite)
+
                 if favorites.isEmpty {
                     Text("Tap a heart in Game Library to add a favorite.")
                         .foregroundStyle(PT.textSecondary)
+
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
                             ForEach(favorites) { game in
                                 NavigationLink {
-                                    DiscoverView(favoritesOnly: true, gameName: game.name)
+                                    DiscoverView(
+                                        favoritesOnly: true,
+                                        gameName: game.name
+                                    )
                                 } label: {
                                     VStack(spacing: 6) {
-                                        Text(game.initials).font(.headline)
+                                        Text(game.initials)
+                                            .font(.headline)
+
                                         Text(game.name)
                                             .font(.caption)
                                             .lineLimit(2)
@@ -596,9 +811,14 @@ struct ProfileView: View {
                                     .foregroundStyle(.white)
                                     .frame(width: 92, height: 76)
                                     .background(
-                                        LinearGradient(colors: game.colors, startPoint: .topLeading,
-                                                       endPoint: .bottomTrailing),
-                                        in: RoundedRectangle(cornerRadius: 16)
+                                        LinearGradient(
+                                            colors: game.colors,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        in: RoundedRectangle(
+                                            cornerRadius: 16
+                                        )
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -607,6 +827,7 @@ struct ProfileView: View {
                         }
                     }
                 }
+
             } else {
                 ProgressView("Loading favorites…")
             }
@@ -619,10 +840,11 @@ struct ProfileView: View {
     }
 }
 
-// MARK: - Edit profile
+// MARK: - Edit Profile
 
 struct EditProfileView: View {
     @Binding var profile: UserProfileModel
+
     @State private var draft: UserProfileModel
     @State private var avatarItem: PhotosPickerItem?
     @State private var avatarPreview: UIImage?
@@ -632,8 +854,8 @@ struct EditProfileView: View {
     @State private var uploadedAvatarURL: String?
     @State private var uploadedBannerURL: String?
     @State private var isSaving = false
-    @State private var editingGamertag = false
     @State private var saveError: String?
+
     @Environment(\.dismiss) private var dismiss
 
     init(profile: Binding<UserProfileModel>) {
@@ -646,8 +868,13 @@ struct EditProfileView: View {
             PTBackground()
 
             VStack(spacing: 0) {
-                PTHeader(caption: "Customize your card", title: "Edit profile") {
-                    if !isSaving { dismiss() }
+                PTHeader(
+                    caption: "Customize your card",
+                    title: "Edit profile"
+                ) {
+                    if !isSaving {
+                        dismiss()
+                    }
                 }
 
                 ScrollView(showsIndicators: false) {
@@ -656,43 +883,64 @@ struct EditProfileView: View {
                         photo
 
                         VStack(spacing: 18) {
-                            PTField(label: "Display name", text: $draft.displayName)
-                            VStack(alignment: .leading, spacing: 6) {
-                                LabeledContent("Gamertag", value: draft.gamertag.isEmpty ? "Not set" : draft.gamertag)
-                                    .font(.subheadline)
-                                Button("Edit gamertag") { editingGamertag = true }
-                                    .frame(minHeight: 44)
-                                    .disabled(isSaving)
-                                Text("Your gamertag is shown on your player card.")
-                                    .font(.footnote)
-                                    .foregroundStyle(PT.textSecondary)
-                            }
+                            PTField(
+                                label: "Display name",
+                                text: $draft.displayName
+                            )
+
+                            PTField(
+                                label: "Gamertag",
+                                text: $draft.gamertag
+                            )
+
                             bioField
-                            PTField(label: "Location", text: $draft.location)
+
+                            PTField(
+                                label: "Location",
+                                text: $draft.location
+                            )
+
                             privateRow
 
-                            Picker("Player card accent", selection: $draft.theme) {
+                            Picker(
+                                "Card theme",
+                                selection: $draft.theme
+                            ) {
                                 ForEach(ProfileTheme.allCases) { theme in
-                                    Text(theme.displayName).tag(theme)
+                                    Text(theme.rawValue).tag(theme)
                                 }
                             }
                             .tint(draft.theme.tint)
 
                             if !draft.badges.isEmpty {
-                                VStack(alignment: .leading, spacing: 10) {
+                                VStack(
+                                    alignment: .leading,
+                                    spacing: 10
+                                ) {
                                     Text("Showcase badges")
                                         .foregroundStyle(PT.textSecondary)
-                                    ForEach(draft.badges, id: \.self) { badge in
-                                        Toggle(badge, isOn: Binding(
-                                            get: { draft.showcaseBadges.contains(badge) },
-                                            set: { selected in
-                                                if selected {
-                                                    draft.showcaseBadges.append(badge)
-                                                } else {
-                                                    draft.showcaseBadges.removeAll { $0 == badge }
+
+                                    ForEach(
+                                        draft.badges,
+                                        id: \.self
+                                    ) { badge in
+                                        Toggle(
+                                            badge,
+                                            isOn: Binding(
+                                                get: {
+                                                    draft.showcaseBadges.contains(badge)
+                                                },
+                                                set: { selected in
+                                                    if selected {
+                                                        draft.showcaseBadges.append(badge)
+                                                    } else {
+                                                        draft.showcaseBadges.removeAll {
+                                                            $0 == badge
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        ))
+                                            )
+                                        )
                                         .tint(draft.theme.tint)
                                     }
                                 }
@@ -704,11 +952,17 @@ struct EditProfileView: View {
                                     .accessibilityAddTraits(.updatesFrequently)
                             }
 
-                            PTPrimaryButton(title: isSaving ? "Saving…" : "Save changes") {
+                            PTPrimaryButton(
+                                title: isSaving
+                                ? "Saving…"
+                                : "Save changes"
+                            ) {
                                 Task { await save() }
                             }
                             .padding(.top, 4)
-                            .disabled(isLoadingAvatar || avatarError != nil)
+                            .disabled(
+                                isLoadingAvatar || avatarError != nil
+                            )
                         }
                         .padding(.top, 24)
                     }
@@ -722,45 +976,56 @@ struct EditProfileView: View {
         .task(id: avatarItem) {
             await loadAvatarPreview(for: avatarItem)
         }
-        .onChange(of: bannerItem) { _, _ in uploadedBannerURL = nil }
+        .onChange(of: bannerItem) { _, _ in
+            uploadedBannerURL = nil
+        }
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(isPresented: $editingGamertag) {
-            GamertagSettingsView(onSaved: { gamertag in
-                profile.gamertag = gamertag
-                draft.gamertag = gamertag
-            })
-        }
         .toolbar(.hidden, for: .tabBar)
     }
 
+    // MARK: Banner
+
     private var banner: some View {
         ZStack(alignment: .bottomTrailing) {
-            ProfilePhoto(url: uploadedBannerURL ?? draft.bannerURL) {
+            ProfilePhoto(
+                url: uploadedBannerURL ?? draft.bannerURL
+            ) {
                 PTBanner(showLines: false)
             }
 
-            PhotosPicker(selection: $bannerItem, matching: .images) {
+            PhotosPicker(
+                selection: $bannerItem,
+                matching: .images
+            ) {
                 HStack(spacing: 6) {
                     Image(systemName: "photo.badge.plus")
                         .font(.system(size: 12, weight: .semibold))
 
-                    Text(bannerItem == nil ? "Change banner" : "Banner selected")
-                        .font(.system(size: 11, weight: .semibold))
+                    Text(
+                        bannerItem == nil
+                        ? "Change banner"
+                        : "Banner selected"
+                    )
+                    .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10)
                         .fill(Color.black.opacity(0.65))
                 )
             }
             .padding(12)
         }
         .frame(height: 138)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+        )
     }
+
+    // MARK: Profile Photo
 
     private var photo: some View {
         VStack(spacing: 10) {
@@ -779,23 +1044,36 @@ struct EditProfileView: View {
             .clipShape(Circle())
             .accessibilityHidden(true)
 
-            PhotosPicker(selection: $avatarItem, matching: .images) {
-                Label(draft.avatarURL == nil && avatarPreview == nil ? "Add profile photo" : "Change profile photo",
-                      systemImage: "camera")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 44)
-                    .background(draft.theme.tint.opacity(0.22), in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(draft.theme.tint.opacity(0.60))
-                    }
+            PhotosPicker(
+                selection: $avatarItem,
+                matching: .images
+            ) {
+                Label(
+                    draft.avatarURL == nil && avatarPreview == nil
+                    ? "Add profile photo"
+                    : "Change profile photo",
+                    systemImage: "camera"
+                )
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(
+                    draft.theme.tint.opacity(0.22),
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule().strokeBorder(
+                        draft.theme.tint.opacity(0.60)
+                    )
+                }
             }
             .buttonStyle(.plain)
 
             if isLoadingAvatar {
                 ProgressView("Loading photo…")
                     .font(.footnote)
+
             } else if let avatarError {
                 Text(avatarError)
                     .font(.footnote)
@@ -805,68 +1083,115 @@ struct EditProfileView: View {
         .padding(.top, 18)
     }
 
-    private func loadAvatarPreview(for item: PhotosPickerItem?) async {
+    // MARK: Load Avatar Preview
+
+    private func loadAvatarPreview(
+        for item: PhotosPickerItem?
+    ) async {
         uploadedAvatarURL = nil
         avatarPreview = nil
         avatarError = nil
         isLoadingAvatar = item != nil
-        guard let item else { return }
+
+        guard let item else {
+            return
+        }
 
         do {
             let data = try await item.loadTransferable(type: Data.self)
-            guard !Task.isCancelled, avatarItem == item else { return }
-            guard let data, let image = UIImage(data: data) else {
+
+            guard !Task.isCancelled,
+                  avatarItem == item else {
+                return
+            }
+
+            guard let data,
+                  let image = UIImage(data: data) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+
             avatarPreview = image
+
         } catch {
-            guard !Task.isCancelled, avatarItem == item else { return }
+            guard !Task.isCancelled,
+                  avatarItem == item else {
+                return
+            }
+
             avatarError = "Couldn’t read this photo. Choose another one."
         }
+
         isLoadingAvatar = false
     }
 
+    // MARK: Save Profile
+
     private func save() async {
-        guard !isSaving, !isLoadingAvatar, avatarError == nil else { return }
-        let name = draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...60).contains(name.count) else {
-            saveError = "Use 1–60 characters for your display name."
+        guard !isSaving,
+              !isLoadingAvatar,
+              avatarError == nil else {
             return
         }
-        guard draft.bio.count <= 120 else {
-            saveError = "Use up to 120 characters for your bio."
+
+        let name = draft.displayName.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !name.isEmpty else {
+            saveError = "Enter a display name."
             return
         }
 
         isSaving = true
         saveError = nil
-        defer { isSaving = false }
+
+        defer {
+            isSaving = false
+        }
+
         do {
-            if let avatarItem, uploadedAvatarURL == nil {
+            if let avatarItem,
+               uploadedAvatarURL == nil {
                 uploadedAvatarURL = try await upload(avatarItem)
             }
-            if let bannerItem, uploadedBannerURL == nil {
+
+            if let bannerItem,
+               uploadedBannerURL == nil {
                 uploadedBannerURL = try await upload(bannerItem)
             }
+
             draft.displayName = name
+
             try await ProfileAndTournamentService.shared.saveProfile(
-                draft, avatarURL: uploadedAvatarURL, bannerURL: uploadedBannerURL
+                draft,
+                avatarURL: uploadedAvatarURL,
+                bannerURL: uploadedBannerURL
             )
+
             draft.avatarURL = uploadedAvatarURL ?? draft.avatarURL
             draft.bannerURL = uploadedBannerURL ?? draft.bannerURL
+
             profile = draft
             dismiss()
+
         } catch {
             saveError = error.localizedDescription
         }
     }
 
-    private func upload(_ item: PhotosPickerItem) async throws -> String {
-        guard let data = try await item.loadTransferable(type: Data.self) else {
+    private func upload(
+        _ item: PhotosPickerItem
+    ) async throws -> String {
+        guard let data = try await item.loadTransferable(
+            type: Data.self
+        ) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+
         return try await CloudinaryService.shared.uploadProfileImage(data)
     }
+
+    // MARK: Bio
 
     private var bioField: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -884,12 +1209,18 @@ struct EditProfileView: View {
                     .padding(.vertical, 8)
                     .frame(height: 92)
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(PT.field)
+                        RoundedRectangle(
+                            cornerRadius: 16,
+                            style: .continuous
+                        )
+                        .fill(PT.field)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(PT.stroke, lineWidth: 1)
+                        RoundedRectangle(
+                            cornerRadius: 16,
+                            style: .continuous
+                        )
+                        .stroke(PT.stroke, lineWidth: 1)
                     )
                     .onChange(of: draft.bio) { _, newValue in
                         if newValue.count > 120 {
@@ -905,11 +1236,17 @@ struct EditProfileView: View {
         }
     }
 
+    // MARK: Private Profile
+
     private var privateRow: some View {
         HStack(spacing: 12) {
             PTIconTile(
                 systemName: "person.2",
-                tint: Color(red: 0.55, green: 0.50, blue: 0.98)
+                tint: Color(
+                    red: 0.55,
+                    green: 0.50,
+                    blue: 0.98
+                )
             )
 
             VStack(alignment: .leading, spacing: 3) {
@@ -917,14 +1254,14 @@ struct EditProfileView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
 
-                Text("Stops sharing activity status and blocks new card sharing.")
+                Text("Profile visibility preference")
                     .font(.system(size: 10))
                     .foregroundColor(PT.textSecondary)
             }
 
             Spacer()
 
-            Toggle("Private profile", isOn: $draft.isPrivate)
+            Toggle("", isOn: $draft.isPrivate)
                 .labelsHidden()
                 .tint(PT.accent)
         }
@@ -933,17 +1270,23 @@ struct EditProfileView: View {
     }
 }
 
+// MARK: - Profile Photo
+
 private struct ProfilePhoto<Placeholder: View>: View {
     let url: String?
+
     @ViewBuilder let placeholder: () -> Placeholder
 
     var body: some View {
-        if let url, let imageURL = URL(string: url) {
+        if let url,
+           let imageURL = URL(string: url) {
             Color.clear
                 .overlay {
                     AsyncImage(url: imageURL) { phase in
                         if let image = phase.image {
-                            image.resizable().scaledToFill()
+                            image
+                                .resizable()
+                                .scaledToFill()
                         } else {
                             placeholder()
                         }
@@ -956,17 +1299,22 @@ private struct ProfilePhoto<Placeholder: View>: View {
     }
 }
 
+// MARK: - Profile Theme Tint
+
 private extension ProfileTheme {
     var tint: Color {
         switch self {
-        case .obsidian: PT.accent
-        case .violet: .purple
-        case .aqua: .mint
+        case .obsidian:
+            PT.accent
+        case .violet:
+            .purple
+        case .aqua:
+            .mint
         }
     }
 }
 
-// MARK: - Labeled text field
+// MARK: - Labeled Text Field
 
 struct PTField: View {
     let label: String
@@ -985,12 +1333,18 @@ struct PTField: View {
                 .padding(.horizontal, 14)
                 .frame(height: 44)
                 .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(PT.field)
+                    RoundedRectangle(
+                        cornerRadius: 16,
+                        style: .continuous
+                    )
+                    .fill(PT.field)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(PT.stroke, lineWidth: 1)
+                    RoundedRectangle(
+                        cornerRadius: 16,
+                        style: .continuous
+                    )
+                    .stroke(PT.stroke, lineWidth: 1)
                 )
         }
     }

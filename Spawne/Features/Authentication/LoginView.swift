@@ -69,7 +69,7 @@ struct LoginView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .padding(14)
-                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                        .background(PT.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
 
                     if mode == .createAccount {
                         TextField("Gamertag (optional)", text: $registrationGamertag)
@@ -77,7 +77,7 @@ struct LoginView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(14)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                            .background(PT.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                         Text("Your gamertag is shown on your player card. Use your email to sign in and reset your password.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -91,32 +91,32 @@ struct LoginView: View {
                             if mode == .signIn {
                                 Button("Forgot password?") { changeMode(.resetPassword) }
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color(red: 0.80, green: 0.73, blue: 1))
+                                    .foregroundStyle(PT.adaptive(Color(spawneHex: "CCBAFF"), light: PT.accent))
                                     .frame(minHeight: 44)
                             }
                         }
                         SecureField("Password", text: $password)
                             .textContentType(mode == .signIn ? .password : .newPassword)
                             .padding(14)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                            .background(PT.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
                 .padding(16)
-                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.12)))
+                .background(PT.text.opacity(0.05), in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(PT.text.opacity(0.12)))
 
                 if let errorMessage {
-                    Text(errorMessage).font(.footnote).foregroundStyle(.pink)
+                    Text(errorMessage).font(.footnote).foregroundStyle(PT.danger)
                 }
                 if let successMessage {
-                    Text(successMessage).font(.footnote).foregroundStyle(.green)
+                    Text(successMessage).font(.footnote).foregroundStyle(PT.success)
                 }
 
                 Button {
                     Task { await submit() }
                 } label: {
                     Group {
-                        if busy { ProgressView().tint(.white) }
+                        if busy { ProgressView().tint(Color(spawneHex: "1A0D30")) }
                         else { Text(mode.buttonTitle).fontWeight(.semibold) }
                     }
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -138,7 +138,7 @@ struct LoginView: View {
         .background { SpawneAuthBackground() }
         .toolbar(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
-        .foregroundStyle(.white)
+        .foregroundStyle(PT.text)
         .interactiveDismissDisabled(busy)
     }
 
@@ -154,7 +154,7 @@ struct LoginView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.plain)
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.18)))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(PT.text.opacity(0.18)))
         case .resetPassword:
             if embedded {
                 Button("Done") { dismiss() }.frame(minHeight: 44)

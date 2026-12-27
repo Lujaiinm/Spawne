@@ -67,7 +67,7 @@ struct MajlisDecorationView: View {
                     Image(systemName: "sparkles").font(.system(size: 15))
                     Text("MAJLIS TABLE").font(.system(size: 9, weight: .bold)).tracking(1.1)
                 }
-                .foregroundStyle(MajlisPalette.cream)
+                .foregroundStyle(MajlisPalette.artworkCream)
             } else {
                 HStack(spacing: 2) {
                     ForEach(tableItems) { item in
@@ -100,7 +100,7 @@ struct MajlisDecorationView: View {
             if equipped.contains(.bukhoor) {
                 Image(systemName: "wind")
                     .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(MajlisPalette.cream.opacity(0.7))
+                    .foregroundStyle(MajlisPalette.artworkCream.opacity(0.7))
                     .offset(x: -25, y: -17)
                     .accessibilityHidden(true)
             }

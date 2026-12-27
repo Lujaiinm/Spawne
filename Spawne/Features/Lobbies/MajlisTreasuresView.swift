@@ -136,6 +136,5 @@ struct MajlisTreasuresView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MajlisPalette.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
     }
 }

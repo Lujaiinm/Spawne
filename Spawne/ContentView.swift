@@ -3,11 +3,16 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject private var store = DropStore.shared
     @ObservedObject private var inbox = InboxStore.shared
+    @ObservedObject private var screenTime = ScreenTimeTracker.shared
+
     @Environment(\.scenePhase) private var phase
+
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
     @State private var requestedChatID: String?
     @State private var activeDestination: PlayHubView.Destination?
+    @State private var showScreenTimeAlert = false
+    @State private var showScreenTimeWarning = false
 
     private var homeTab: some View {
         HomeFeedView()
@@ -42,12 +47,15 @@ struct ContentView: View {
     }
 
     private var inboxTab: some View {
-        MessagesView(requestedHandle: $requestedChatHandle, requestedChatID: $requestedChatID)
-            .tabItem {
-                Label("Inbox", systemImage: "bubble.left")
-            }
-            .badge(inbox.unreadNotifications)
-            .tag(3)
+        MessagesView(
+            requestedHandle: $requestedChatHandle,
+            requestedChatID: $requestedChatID
+        )
+        .tabItem {
+            Label("Inbox", systemImage: "bubble.left")
+        }
+        .badge(inbox.unreadNotifications)
+        .tag(3)
     }
 
     private var profileTab: some View {
@@ -76,6 +84,7 @@ struct ContentView: View {
             }
             .onChange(of: inbox.pendingChatId) { _, chatId in
                 guard let chatId else { return }
+
                 selectedTab = 3
                 requestedChatID = chatId
                 inbox.pendingChatId = nil
@@ -98,25 +107,88 @@ struct ContentView: View {
             .task {
                 store.start()
                 inbox.start()
+
+                if phase == .active {
+                    await screenTime.startTracking()
+                }
+
                 while !Task.isCancelled {
                     store.refreshDay()
-                    try? await Task.sleep(for: .seconds(15))
+
+                    do {
+                        try await Task.sleep(for: .seconds(15))
+                    } catch {
+                        break
+                    }
                 }
             }
             .task {
-                // Existing profiles may have saved a status before shared activity was added.
-                try? await ProfileAndTournamentService.shared.synchronizeActivityStatus()
+                // Synchronize existing activity statuses.
+                try? await ProfileAndTournamentService.shared
+                    .synchronizeActivityStatus()
             }
-            .onChange(of: phase) { _, phase in
-                if phase == .active {
+            .onChange(of: phase) { _, newPhase in
+                switch newPhase {
+                case .active:
                     store.refreshDay()
+
+                    Task {
+                        await screenTime.startTracking()
+                        await screenTime.refresh()
+                    }
+
+                case .inactive, .background:
+                    screenTime.stopTracking()
+
+                @unknown default:
+                    screenTime.stopTracking()
                 }
             }
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: .spawneScreenTimeWarning
+                )
+            ) { _ in
+                showScreenTimeWarning = true
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: .spawneScreenTimeLimitReached
+                )
+            ) { _ in
+                showScreenTimeAlert = true
+            }
+            .alert(
+                "Screen-Time Reminder",
+                isPresented: $showScreenTimeWarning
+            ) {
+                Button("Continue", role: .cancel) {}
+            } message: {
+                Text(
+                    "You've used 80% of your daily Spawne limit (\(screenTime.formattedUsage) of \(screenTime.formattedLimit)). Consider taking a short break."
+                )
+            }
+            .alert(
+                "Daily Screen-Time Limit",
+                isPresented: $showScreenTimeAlert
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(
+                    "You've reached your daily Spawne usage limit of \(screenTime.formattedLimit). Consider taking a break."
+                )
+            }
             .alert("Daily Drop & Rewards", isPresented: issueIsShown) {
-                Button("Retry") { store.retry() }
+                Button("Retry") {
+                    store.retry()
+                }
+
                 Button("Close", role: .cancel) {}
             } message: {
                 Text(store.issue ?? "")
+            }
+            .onDisappear {
+                screenTime.stopTracking()
             }
             .preferredColorScheme(.dark)
     }

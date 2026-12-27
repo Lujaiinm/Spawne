@@ -3,6 +3,31 @@ import Foundation
 import FirebaseFirestore
 import FirebaseAuth
 
+// MARK: - Story Model
+
+struct FeedStory: Identifiable {
+    let id: String
+    let authorId: String
+    let authorName: String
+    let mediaURL: String
+    let mediaType: String
+    let textOverlay: String
+    let textPositionX: Double
+    let textPositionY: Double
+    let createdAt: Date
+    let expiresAt: Date
+}
+
+// MARK: - Story Reply Model
+
+struct FeedStoryReply: Identifiable {
+    let id: String
+    let authorId: String
+    let authorName: String
+    let text: String
+    let createdAt: Date
+}
+
 @MainActor
 final class DatabaseService {
 
@@ -37,12 +62,30 @@ final class DatabaseService {
             in: .whitespacesAndNewlines
         )
 
-        guard !trimmedContent.isEmpty else {
+        let validMediaURL = mediaURL?.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let hasMedia = {
+            guard
+                let validMediaURL,
+                !validMediaURL.isEmpty,
+                let mediaType,
+                mediaType == "image" || mediaType == "video"
+            else {
+                return false
+            }
+
+            return true
+        }()
+
+        guard !trimmedContent.isEmpty || hasMedia else {
             throw NSError(
                 domain: "Spawne",
                 code: 1,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "Post cannot be empty."
+                    NSLocalizedDescriptionKey:
+                        "Add a caption or select an image or video."
                 ]
             )
         }
@@ -55,8 +98,8 @@ final class DatabaseService {
             "createdAt": FieldValue.serverTimestamp()
         ]
 
-        if let mediaURL, let mediaType {
-            post["mediaURL"] = mediaURL
+        if hasMedia, let validMediaURL, let mediaType {
+            post["mediaURL"] = validMediaURL
             post["mediaType"] = mediaType
         }
 
@@ -81,15 +124,40 @@ final class DatabaseService {
 
             guard
                 let authorName = data["authorName"] as? String,
-                let content = data["content"] as? String,
                 let game = data["game"] as? String
             else {
                 continue
             }
 
+            // Older posts may not contain a content field.
+            // Empty captions are valid when the post has media.
+            let content = data["content"] as? String ?? ""
+
             let authorId = data["authorId"] as? String
             let mediaURL = data["mediaURL"] as? String
             let mediaType = data["mediaType"] as? String
+
+            let hasContent = !content.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ).isEmpty
+
+            let hasMedia = {
+                guard
+                    let mediaURL,
+                    !mediaURL.isEmpty,
+                    let mediaType,
+                    mediaType == "image" || mediaType == "video"
+                else {
+                    return false
+                }
+
+                return true
+            }()
+
+            // Ignore invalid empty documents, but keep media-only posts.
+            guard hasContent || hasMedia else {
+                continue
+            }
 
             async let likesRequest = document.reference
                 .collection("likes")
@@ -147,6 +215,185 @@ final class DatabaseService {
         return result
     }
 
+    // MARK: - Stories
+
+    func createStory(
+        authorName: String,
+        mediaURL: String,
+        mediaType: String,
+        textOverlay: String,
+        textPositionX: Double,
+        textPositionY: Double
+    ) async throws {
+
+        let userId = try await currentUserID()
+
+        guard mediaType == "image" || mediaType == "video" else {
+            throw NSError(
+                domain: "Spawne",
+                code: 10,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Invalid story media type."
+                ]
+            )
+        }
+
+        let trimmedText = textOverlay.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let now = Date()
+        let expiryDate = now.addingTimeInterval(24 * 60 * 60)
+
+        let story: [String: Any] = [
+            "authorId": userId,
+            "authorName": authorName,
+            "mediaURL": mediaURL,
+            "mediaType": mediaType,
+            "textOverlay": trimmedText,
+            "textPositionX": min(max(textPositionX, 0), 1),
+            "textPositionY": min(max(textPositionY, 0), 1),
+            "createdAt": FieldValue.serverTimestamp(),
+            "expiresAt": Timestamp(date: expiryDate)
+        ]
+
+        try await db.collection("stories").addDocument(data: story)
+    }
+
+    // MARK: - Fetch Active Stories
+
+    func fetchStories() async throws -> [FeedStory] {
+
+        _ = try await currentUserID()
+
+        let snapshot = try await db.collection("stories")
+            .order(by: "createdAt", descending: true)
+            .getDocuments()
+
+        let now = Date()
+
+        let stories = snapshot.documents.compactMap {
+            document -> FeedStory? in
+
+            let data = document.data()
+
+            guard
+                let authorId = data["authorId"] as? String,
+                let authorName = data["authorName"] as? String,
+                let mediaURL = data["mediaURL"] as? String,
+                let mediaType = data["mediaType"] as? String,
+                let createdTimestamp = data["createdAt"] as? Timestamp,
+                let expiryTimestamp = data["expiresAt"] as? Timestamp
+            else {
+                return nil
+            }
+
+            let expiryDate = expiryTimestamp.dateValue()
+
+            guard expiryDate > now else {
+                return nil
+            }
+
+            return FeedStory(
+                id: document.documentID,
+                authorId: authorId,
+                authorName: authorName,
+                mediaURL: mediaURL,
+                mediaType: mediaType,
+                textOverlay: data["textOverlay"] as? String ?? "",
+                textPositionX: data["textPositionX"] as? Double ?? 0.5,
+                textPositionY: data["textPositionY"] as? Double ?? 0.5,
+                createdAt: createdTimestamp.dateValue(),
+                expiresAt: expiryDate
+            )
+        }
+
+        return stories
+    }
+
+    // MARK: - Add Story Reply
+
+    func addStoryReply(
+        storyId: String,
+        authorName: String,
+        text: String
+    ) async throws -> FeedStoryReply {
+
+        let userId = try await currentUserID()
+
+        let trimmedText = text.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !trimmedText.isEmpty else {
+            throw NSError(
+                domain: "Spawne",
+                code: 11,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Reply cannot be empty."
+                ]
+            )
+        }
+
+        let reply: [String: Any] = [
+            "authorId": userId,
+            "authorName": authorName,
+            "text": trimmedText,
+            "createdAt": FieldValue.serverTimestamp()
+        ]
+
+        let reference = try await db.collection("stories")
+            .document(storyId)
+            .collection("replies")
+            .addDocument(data: reply)
+
+        return FeedStoryReply(
+            id: reference.documentID,
+            authorId: userId,
+            authorName: authorName,
+            text: trimmedText,
+            createdAt: Date()
+        )
+    }
+
+    // MARK: - Fetch Story Replies
+
+    func fetchStoryReplies(
+        storyId: String
+    ) async throws -> [FeedStoryReply] {
+
+        _ = try await currentUserID()
+
+        let snapshot = try await db.collection("stories")
+            .document(storyId)
+            .collection("replies")
+            .order(by: "createdAt")
+            .getDocuments()
+
+        return snapshot.documents.compactMap { document in
+
+            let data = document.data()
+
+            guard
+                let authorId = data["authorId"] as? String,
+                let authorName = data["authorName"] as? String,
+                let text = data["text"] as? String
+            else {
+                return nil
+            }
+
+            let timestamp = data["createdAt"] as? Timestamp
+
+            return FeedStoryReply(
+                id: document.documentID,
+                authorId: authorId,
+                authorName: authorName,
+                text: text,
+                createdAt: timestamp?.dateValue() ?? Date()
+            )
+        }
+    }
+
     // MARK: - Fetch Following User IDs
 
     func fetchFollowingUserIDs(
@@ -176,21 +423,40 @@ final class DatabaseService {
             in: .whitespacesAndNewlines
         )
 
-        guard !trimmedContent.isEmpty else {
+        let postReference = db.collection("posts").document(postId)
+        let existingPost = try await postReference.getDocument()
+        let data = existingPost.data() ?? [:]
+
+        let mediaURL = data["mediaURL"] as? String
+        let mediaType = data["mediaType"] as? String
+
+        let hasMedia = {
+            guard
+                let mediaURL,
+                !mediaURL.isEmpty,
+                let mediaType,
+                mediaType == "image" || mediaType == "video"
+            else {
+                return false
+            }
+
+            return true
+        }()
+
+        guard !trimmedContent.isEmpty || hasMedia else {
             throw NSError(
                 domain: "Spawne",
                 code: 2,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "Post cannot be empty."
+                    NSLocalizedDescriptionKey:
+                        "A post must contain a caption or media."
                 ]
             )
         }
 
-        try await db.collection("posts")
-            .document(postId)
-            .updateData([
-                "content": trimmedContent
-            ])
+        try await postReference.updateData([
+            "content": trimmedContent
+        ])
     }
 
     // MARK: - Delete Post

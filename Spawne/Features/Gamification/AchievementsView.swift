@@ -133,7 +133,6 @@ struct AchievementsView: View {
             }
         }
         .task { store.start() }
-        .preferredColorScheme(.dark)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -150,7 +149,7 @@ struct AchievementsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(unlockedCount)")
                     .font(.system(size: 32, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Text("of \(achievements.count)")
                     .font(.system(size: 14))
                     .foregroundColor(PT.textSecondary)
@@ -196,7 +195,7 @@ struct AchievementsView: View {
                 } label: {
                     Text(option.rawValue)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(filter == option ? .white : PT.text)
                         .padding(.horizontal, 16)
                         .frame(height: 36)
                         .background(Capsule().fill(filter == option ? PT.accent : PT.card))
@@ -224,7 +223,7 @@ struct AchievementsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(achievement.title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Text(achievement.detail)
                     .font(.system(size: 11))
@@ -258,7 +257,7 @@ struct AchievementsView: View {
     private func progressBar(value: Int, goal: Int, tint: Color) -> some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(PT.text.opacity(0.08))
                 Capsule()
                     .fill(tint)
                     .frame(

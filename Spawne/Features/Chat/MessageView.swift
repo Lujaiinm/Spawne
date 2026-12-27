@@ -5,12 +5,12 @@ enum ChatPalette {
     static var background: Color { PT.bg }
     static var card: Color { PT.card }
     static var field: Color { PT.field }
-    static let chip = Color(chatHex: 0x2A2B35)
-    static let border = Color(chatHex: 0x23242E)
+    static var chip: Color { PT.adaptive(Color(chatHex: 0x2A2B35), light: PT.field) }
+    static var border: Color { PT.adaptive(Color(chatHex: 0x23242E), light: PT.stroke) }
     static var violet: Color { PT.accent }
     static var accentText: Color { PT.highlight }
     static let blue = Color(chatHex: 0x5B9DFF)
-    static let muted = Color(chatHex: 0xADB2C3)
+    static var muted: Color { PT.adaptive(Color(chatHex: 0xADB2C3), light: PT.textSecondary) }
 
     private static let friendAccents: [String: UInt32] = [
         "Zayed": 0x3F4A5C,
@@ -381,7 +381,7 @@ struct MessagesView: View {
                 .foregroundColor(ChatPalette.muted)
             TextField("", text: $query, prompt: Text("Search chats or players").foregroundColor(ChatPalette.muted))
                 .font(.system(size: 17))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .autocorrectionDisabled()
         }
         .padding(.horizontal, 18)
@@ -398,7 +398,7 @@ struct MessagesView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Players")
                 .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(PT.text)
 
             if directoryLoading {
                 ProgressView("Finding players")
@@ -410,7 +410,7 @@ struct MessagesView: View {
                         HStack(spacing: 12) {
                             ChatAvatar(name: player.name, accent: player.accent, presence: nil, size: 40)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(player.name).foregroundStyle(.white)
+                                Text(player.name).foregroundStyle(PT.text)
                                 if !player.handle.isEmpty {
                                     Text(player.handle).font(.caption).foregroundStyle(ChatPalette.muted)
                                 }
@@ -469,7 +469,7 @@ struct MessagesView: View {
         LazyVStack(alignment: .leading, spacing: 8) {
             Text("Recent")
                 .font(.system(size: 26, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .padding(.bottom, 14)
 
             if isLoading {
@@ -527,7 +527,7 @@ struct MessagesView: View {
                         Text(title)
                             .lineLimit(1)
                             .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                         Spacer()
                         Text(chat.lastMessageAt?.shortTimeAgo ?? "")
                             .font(.system(size: 14))
@@ -535,7 +535,7 @@ struct MessagesView: View {
                     }
                     Text(chat.preview(for: userId))
                         .font(.system(size: 16, weight: unread > 0 ? .semibold : .regular))
-                        .foregroundColor(unread > 0 ? Color.white.opacity(0.85) : ChatPalette.muted)
+                        .foregroundColor(unread > 0 ? PT.text.opacity(0.85) : ChatPalette.muted)
                         .lineLimit(1)
                 }
 

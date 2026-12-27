@@ -15,7 +15,7 @@ struct PTIconHeader: View {
                 Button(action: onBack) {
                     Image(systemName: "arrow.left")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .frame(width: 38, height: 38)
                         .background(Circle().fill(PT.card))
                         .overlay(Circle().stroke(PT.stroke, lineWidth: 1))
@@ -31,7 +31,7 @@ struct PTIconHeader: View {
                         .foregroundColor(PT.textSecondary)
                     Text(title)
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .accessibilityAddTraits(.isHeader)
                 }
 
@@ -204,7 +204,6 @@ struct RewardsView: View {
             Text("If you miss exactly one day, a shield is used automatically and your streak continues. You'll have \((store.points - GamificationRules.shieldCost).formatted()) SP left.")
         }
         .sensoryFeedback(.success, trigger: celebrate)
-        .preferredColorScheme(.dark)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -216,7 +215,7 @@ struct RewardsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Label("Previewing \(theme.name)", systemImage: "eye.fill")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
             Text(canAfford
                  ? "This is how Spawne will look. Buy it to keep it."
                  : "You need \((theme.cost - store.points).formatted()) more SP. Play the Daily Drop to earn it.")
@@ -225,7 +224,7 @@ struct RewardsView: View {
             HStack(spacing: 10) {
                 Button("Stop preview") { ThemeManager.shared.endPreview() }
                     .buttonStyle(.bordered)
-                    .tint(.white)
+                    .tint(PT.text)
                 if canAfford && !store.claimedRewards.contains(theme.id) {
                     Button("Buy for \(theme.cost.formatted()) SP") { themeToBuy = theme }
                         .buttonStyle(.borderedProminent)
@@ -244,7 +243,7 @@ struct RewardsView: View {
             Image(systemName: "checkmark.seal.fill").foregroundColor(PT.success)
             Text(text)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
             Spacer()
         }
         .padding(12)
@@ -268,7 +267,7 @@ struct RewardsView: View {
 
                 Text(store.points.formatted())
                     .font(.system(size: 32, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .contentTransition(.numericText())
 
                 Spacer()
@@ -322,7 +321,7 @@ struct RewardsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Streak Shield")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Text("Saves your streak if you miss one day. You have \(store.streakShields) of \(GamificationRules.maxShields).")
                     .font(.system(size: 11))
                     .foregroundColor(PT.textSecondary)
@@ -401,7 +400,7 @@ struct RewardsView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(text)
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .accessibilityAddTraits(.isHeader)
             Text(detail)
                 .font(.system(size: 11))
@@ -431,7 +430,7 @@ struct RewardsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(theme.name)
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                     Text(subtitle)
                         .font(.system(size: 10, weight: highlight ? .bold : .regular))
                         .foregroundColor(highlight ? PT.highlight : PT.textSecondary)
@@ -521,7 +520,7 @@ private struct ThemeDetailSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(theme.name)
                     .font(.system(size: 22, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                 Text(theme.tagline)
                     .font(.system(size: 13))
                     .foregroundColor(PT.textSecondary)
@@ -544,7 +543,7 @@ private struct ThemeDetailSheet: View {
                         .frame(height: 44)
                 }
                 .buttonStyle(.bordered)
-                .tint(.white)
+                .tint(PT.text)
 
                 Button(action: onBuy) {
                     Text("Buy")
@@ -560,7 +559,6 @@ private struct ThemeDetailSheet: View {
         .padding(20)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(PT.bg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
     }
 }
 

@@ -45,6 +45,14 @@ struct HomeFeedView: View {
     @State private var showGameFilters = false
     @State private var selectedGames: Set<String> = []
 
+    @State private var likeCounts: [UUID: Int] = [:]
+    @State private var processingLikePostIDs: Set<UUID> = []
+
+    @State private var stories: [FeedStory] = []
+    @State private var showCreateStory = false
+    @State private var selectedStory: FeedStory?
+    @State private var storyError: String?
+
     // Follows the equipped reward theme (Sprint 4 global theme fix).
     private var purple: Color { PT.accent }
     private var mint: Color { PT.highlight }
@@ -93,6 +101,22 @@ struct HomeFeedView: View {
                 .filter { !$0.isEmpty }
             )
         ).sorted()
+    }
+
+    private var latestStoriesByAuthor: [FeedStory] {
+        let grouped = Dictionary(grouping: stories, by: \.authorId)
+        return grouped.values.compactMap { userStories in
+            userStories.max { $0.createdAt < $1.createdAt }
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private var myStory: FeedStory? {
+        guard let currentUserID else { return nil }
+        return latestStoriesByAuthor.first { $0.authorId == currentUserID }
+    }
+
+    private var otherStories: [FeedStory] {
+        latestStoriesByAuthor.filter { $0.authorId != currentUserID }
     }
 
     var body: some View {
@@ -171,7 +195,6 @@ struct HomeFeedView: View {
                         mediaType: mediaType
                     )
                 }
-                .preferredColorScheme(.dark)
             }
             .sheet(item: $selectedPostID) { selected in
                 if let index = posts.firstIndex(where: {
@@ -180,23 +203,34 @@ struct HomeFeedView: View {
                     CommentsSheet(post: posts[index]) { newComment in
                         await addComment(newComment, to: posts[index])
                     }
-                    .preferredColorScheme(.dark)
                 }
             }
             .sheet(item: $editingPost) { post in
                 EditPostSheet(post: post) { newContent in
                     await updatePost(newContent, for: post)
                 }
-                .preferredColorScheme(.dark)
             }
             .sheet(isPresented: $showGameFilters) {
                 GameFilterSheet(
                     games: availableGames,
                     selectedGames: $selectedGames
                 )
-                .preferredColorScheme(.dark)
             }
-            .alert(
+            .sheet(isPresented: $showCreateStory) {
+            CreateStoryView {
+                await loadStories()
+            }
+        }
+        .sheet(item: $selectedStory) { story in
+            StoryViewerView(
+                stories: stories,
+                initialStory: story,
+                currentUserID: currentUserID ?? ""
+            ) {
+                await loadStories()
+            }
+        }
+        .alert(
                 "Delete Post?",
                 isPresented: $showDeleteConfirmation
             ) {
@@ -256,6 +290,12 @@ struct HomeFeedView: View {
             let fetchedPosts = try await DatabaseService.shared.fetchPosts()
             posts = fetchedPosts
 
+            likeCounts = Dictionary(
+                uniqueKeysWithValues: fetchedPosts.map { ($0.id, $0.likes) }
+            )
+
+            await loadStories()
+
             // Load the accounts followed by the current user
             do {
                 followingUserIDs = try await DatabaseService.shared
@@ -306,6 +346,17 @@ struct HomeFeedView: View {
         }
 
         isLoading = false
+    }
+
+    @MainActor
+    private func loadStories() async {
+        do {
+            stories = try await DatabaseService.shared.fetchStories()
+            storyError = nil
+        } catch {
+            storyError = "Couldn't load stories."
+            print("Error loading stories: \\(error.localizedDescription)")
+        }
     }
 
     @MainActor
@@ -383,6 +434,7 @@ struct HomeFeedView: View {
 
             likedPosts.remove(post.id)
             savedPosts.remove(post.id)
+            likeCounts.removeValue(forKey: post.id)
 
             postToDelete = nil
             await loadPosts()
@@ -402,6 +454,11 @@ struct HomeFeedView: View {
         to post: FeedPost
     ) async -> FeedComment? {
 
+        let trimmedComment = comment.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        guard !trimmedComment.isEmpty else { return nil }
+
         guard let firestoreID = post.firestoreID else {
             feedError = "This sample post cannot receive saved comments."
             return nil
@@ -413,10 +470,14 @@ struct HomeFeedView: View {
             let newComment = try await DatabaseService.shared.addComment(
                 postId: firestoreID,
                 authorName: displayName,
-                text: comment
+                text: trimmedComment
             )
 
-            await loadPosts()
+            if let index = posts.firstIndex(where: { $0.id == post.id }) {
+                posts[index].comments.append(newComment)
+            }
+
+            feedError = nil
             return newComment
 
         } catch {
@@ -431,24 +492,27 @@ struct HomeFeedView: View {
     @MainActor
     private func toggleLike(for post: FeedPost) {
         guard let firestoreID = post.firestoreID else { return }
+        guard !processingLikePostIDs.contains(post.id) else { return }
 
         let wasLiked = likedPosts.contains(post.id)
+        let previousCount = likeCounts[post.id] ?? post.likes
+
+        processingLikePostIDs.insert(post.id)
 
         if wasLiked {
             likedPosts.remove(post.id)
+            likeCounts[post.id] = max(0, previousCount - 1)
         } else {
             likedPosts.insert(post.id)
+            likeCounts[post.id] = previousCount + 1
         }
 
-        Task {
+        Task { @MainActor in
             do {
                 try await DatabaseService.shared.toggleLike(
                     postId: firestoreID,
                     isLiked: wasLiked
                 )
-
-                await loadPosts()
-
             } catch {
                 if wasLiked {
                     likedPosts.insert(post.id)
@@ -456,9 +520,12 @@ struct HomeFeedView: View {
                     likedPosts.remove(post.id)
                 }
 
+                likeCounts[post.id] = previousCount
                 feedError = "Couldn't update like."
                 print(error.localizedDescription)
             }
+
+            processingLikePostIDs.remove(post.id)
         }
     }
 
@@ -507,7 +574,7 @@ struct HomeFeedView: View {
 
                 Text("Your gaming world")
                     .font(.system(size: 25, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
             }
 
             Spacer()
@@ -526,11 +593,11 @@ struct HomeFeedView: View {
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
-                .foregroundColor(.gray)
+                .foregroundColor(PT.textSecondary)
 
             TextField("Search players, games, posts...", text: $searchText)
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .tint(mint)
 
             if !searchText.isEmpty {
@@ -538,7 +605,7 @@ struct HomeFeedView: View {
                     searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
             }
         }
@@ -556,64 +623,136 @@ struct HomeFeedView: View {
                 subtitle: "See what your friends are playing"
             )
 
+            if let storyError {
+                Text(storyError)
+                    .font(.system(size: 10))
+                    .foregroundColor(.red)
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
-                    storyItem(name: "Your story", symbol: "plus", isAdd: true, color: purple)
-                    storyItem(name: "Lujain", symbol: "person.fill", isAdd: false, color: .purple)
-                    storyItem(name: "Noor", symbol: "gamecontroller.fill", isAdd: false, color: .blue)
-                    storyItem(name: "Ahmed", symbol: "bolt.fill", isAdd: false, color: .orange)
-                    storyItem(name: "Sara", symbol: "star.fill", isAdd: false, color: .pink)
-                    storyItem(name: "Ali", symbol: "crown.fill", isAdd: false, color: mint)
+                    myStoryItem
+
+                    ForEach(otherStories) { story in
+                        storyItem(story)
+                    }
                 }
             }
         }
     }
 
-    private func storyItem(
-        name: String,
-        symbol: String,
-        isAdd: Bool,
-        color: Color
-    ) -> some View {
+    private var myStoryItem: some View {
         VStack(spacing: 7) {
-            ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .stroke(
-                        LinearGradient(
-                            colors: [purple, mint],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 2
-                    )
-                    .frame(width: 59, height: 59)
-
-                Circle()
-                    .fill(color.opacity(0.22))
-                    .frame(width: 51, height: 51)
-                    .overlay {
-                        Image(systemName: symbol)
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundColor(.white)
+            Button {
+                if let myStory {
+                    selectedStory = myStory
+                } else {
+                    showCreateStory = true
+                }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    if let myStory {
+                        storyCircle(
+                            mediaURL: myStory.mediaURL,
+                            fallbackSymbol: "person.fill",
+                            color: purple
+                        )
+                    } else {
+                        storyFallback(
+                            symbol: "person.fill",
+                            color: purple
+                        )
                     }
-                    .frame(width: 59, height: 59)
 
-                if isAdd {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 19, height: 19)
-                        .background(purple)
+                        .background(mint)
                         .clipShape(Circle())
                         .overlay(Circle().stroke(background, lineWidth: 2))
                 }
             }
+            .buttonStyle(.plain)
 
-            Text(name)
+            Text("Your story")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundColor(.white.opacity(0.8))
+                .foregroundColor(PT.text.opacity(0.8))
         }
         .frame(width: 65)
+    }
+
+    private func storyItem(_ story: FeedStory) -> some View {
+        VStack(spacing: 7) {
+            Button {
+                selectedStory = story
+            } label: {
+                storyCircle(
+                    mediaURL: story.mediaURL,
+                    fallbackSymbol: "person.fill",
+                    color: purple
+                )
+            }
+            .buttonStyle(.plain)
+
+            Text(story.authorName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(PT.text.opacity(0.8))
+                .lineLimit(1)
+        }
+        .frame(width: 65)
+    }
+
+    private func storyCircle(
+        mediaURL: String,
+        fallbackSymbol: String,
+        color: Color
+    ) -> some View {
+        ZStack {
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [purple, mint],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2
+                )
+                .frame(width: 59, height: 59)
+
+            AsyncImage(url: URL(string: mediaURL)) { phase in
+                if let image = phase.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else if phase.error != nil {
+                    storyFallback(
+                        symbol: fallbackSymbol,
+                        color: color
+                    )
+                } else {
+                    ProgressView()
+                        .tint(mint)
+                }
+            }
+            .frame(width: 51, height: 51)
+            .clipShape(Circle())
+        }
+        .frame(width: 59, height: 59)
+    }
+
+    private func storyFallback(
+        symbol: String,
+        color: Color
+    ) -> some View {
+        Circle()
+            .fill(color.opacity(0.22))
+            .frame(width: 51, height: 51)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundColor(PT.text)
+            }
     }
 
     // MARK: - Create Post
@@ -634,11 +773,11 @@ struct HomeFeedView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Share your gaming moment")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Text("What's happening in your world?")
                         .font(.system(size: 11))
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
 
                 Spacer()
@@ -652,7 +791,7 @@ struct HomeFeedView: View {
             .clipShape(RoundedRectangle(cornerRadius: 17))
             .overlay {
                 RoundedRectangle(cornerRadius: 17)
-                    .stroke(Color.white.opacity(0.07), lineWidth: 1)
+                    .stroke(PT.text.opacity(0.07), lineWidth: 1)
             }
         }
         .buttonStyle(.plain)
@@ -675,7 +814,7 @@ struct HomeFeedView: View {
                 )
 
                 Circle()
-                    .fill(mint.opacity(0.10))
+                    .fill(PT.theme.secondaryAccentColor.opacity(0.10))
                     .frame(width: 180, height: 180)
                     .offset(x: 220, y: -40)
 
@@ -688,13 +827,13 @@ struct HomeFeedView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(mint)
+                                .fill(PT.theme.secondaryAccentColor)
                                 .frame(width: 6, height: 6)
 
                             Text("WEEKLY TOURNAMENT")
                                 .font(.system(size: 9, weight: .bold))
                                 .tracking(1.3)
-                                .foregroundColor(mint)
+                                .foregroundColor(PT.theme.secondaryAccentColor)
                         }
 
                         Text("Gulf Clash")
@@ -740,11 +879,11 @@ struct HomeFeedView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Community Feed")
                         .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Text("Discover what's happening")
                         .font(.system(size: 11))
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
 
                 Spacer()
@@ -778,7 +917,7 @@ struct HomeFeedView: View {
                 HStack(spacing: 6) {
                     Text("Games:")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     Text(selectedGames.sorted().joined(separator: ", "))
                         .font(.system(size: 10, weight: .medium))
@@ -789,7 +928,7 @@ struct HomeFeedView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -805,7 +944,7 @@ struct HomeFeedView: View {
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(selectedFilter == title ? .white : .gray)
+                .foregroundColor(selectedFilter == title ? .white : PT.textSecondary)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 9)
                 .background {
@@ -827,14 +966,14 @@ struct HomeFeedView: View {
                     .overlay {
                         Text(post.initials)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                     }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(post.author)
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
 
                         if post.verified {
                             Image(systemName: "checkmark.seal.fill")
@@ -845,7 +984,7 @@ struct HomeFeedView: View {
 
                     Text("\(post.game) · \(post.time)")
                         .font(.system(size: 10))
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                 }
 
                 Spacer()
@@ -871,7 +1010,7 @@ struct HomeFeedView: View {
                     } label: {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                             .frame(width: 32, height: 36)
                             .contentShape(Rectangle())
                     }
@@ -895,7 +1034,7 @@ struct HomeFeedView: View {
 
             Text(post.content)
                 .font(.system(size: 13))
-                .foregroundColor(.white.opacity(0.9))
+                .foregroundColor(PT.text.opacity(0.9))
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -905,21 +1044,21 @@ struct HomeFeedView: View {
                 Image(systemName: "heart.fill")
                     .foregroundColor(.pink)
 
-                Text("\(post.likes) likes")
-                    .foregroundColor(.gray)
+                Text("\(likeCounts[post.id] ?? post.likes) likes")
+                    .foregroundColor(PT.textSecondary)
 
                 Text("·")
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
 
                 Text("\(post.comments.count) comments")
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
 
                 Spacer()
             }
             .font(.system(size: 10, weight: .medium))
 
             Divider()
-                .overlay(Color.white.opacity(0.08))
+                .overlay(PT.text.opacity(0.08))
 
             HStack {
                 Button {
@@ -961,7 +1100,7 @@ struct HomeFeedView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
-                .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                .stroke(PT.text.opacity(0.06), lineWidth: 1)
         }
     }
 
@@ -999,7 +1138,7 @@ struct HomeFeedView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 15))
 
             } else if post.mediaType == "video" {
-                VideoPlayer(player: AVPlayer(url: url))
+                FeedVideoPlayer(url: url)
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 15))
 
@@ -1072,15 +1211,15 @@ struct HomeFeedView: View {
         VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 30))
-                .foregroundColor(.gray)
+                .foregroundColor(PT.textSecondary)
 
             Text("No posts found")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
 
             Text("Try changing your search or filters.")
                 .font(.system(size: 11))
-                .foregroundColor(.gray)
+                .foregroundColor(PT.textSecondary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 40)
@@ -1089,7 +1228,7 @@ struct HomeFeedView: View {
     private var footer: some View {
         Text("You're all caught up ✨")
             .font(.system(size: 10, weight: .medium))
-            .foregroundColor(.gray)
+            .foregroundColor(PT.textSecondary)
             .frame(maxWidth: .infinity)
             .padding(.top, 10)
     }
@@ -1101,11 +1240,11 @@ struct HomeFeedView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.system(size: 16, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
 
             Text(subtitle)
                 .font(.system(size: 10))
-                .foregroundColor(.gray)
+                .foregroundColor(PT.textSecondary)
         }
     }
 }
@@ -1132,11 +1271,11 @@ struct GameFilterSheet: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Filter by game")
                             .font(.system(size: 21, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
 
                         Text("Choose one or more games to customize your feed.")
                             .font(.system(size: 12))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 15)
@@ -1144,7 +1283,7 @@ struct GameFilterSheet: View {
                     if games.isEmpty {
                         Text("No games available yet.")
                             .font(.system(size: 13))
-                            .foregroundColor(.gray)
+                            .foregroundColor(PT.textSecondary)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 35)
 
@@ -1159,7 +1298,7 @@ struct GameFilterSheet: View {
                                             .foregroundColor(mint)
 
                                         Text(game)
-                                            .foregroundColor(.white)
+                                            .foregroundColor(PT.text)
 
                                         Spacer()
 
@@ -1189,7 +1328,7 @@ struct GameFilterSheet: View {
                         Button("Clear all") {
                             selectedGames.removeAll()
                         }
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
                         .frame(maxWidth: .infinity)
                         .padding(13)
                         .background(cardColor)
@@ -1199,7 +1338,7 @@ struct GameFilterSheet: View {
                             dismiss()
                         }
                         .fontWeight(.bold)
-                        .foregroundColor(.black)
+                        .foregroundColor(PT.onHighlight)
                         .frame(maxWidth: .infinity)
                         .padding(13)
                         .background(mint)
@@ -1262,16 +1401,16 @@ struct EditPostSheet: View {
                 VStack(alignment: .leading, spacing: 15) {
                     Text("Edit your post")
                         .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     TextEditor(text: $editedContent)
                         .scrollContentBackground(.hidden)
                         .font(.system(size: 14))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .tint(mint)
                         .padding(10)
                         .frame(minHeight: 180)
-                        .background(Color.white.opacity(0.06))
+                        .background(PT.text.opacity(0.06))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
 
                     if let errorMessage {
@@ -1282,7 +1421,7 @@ struct EditPostSheet: View {
 
                     Text("Your attached photo or video will stay on the post.")
                         .font(.system(size: 11))
-                        .foregroundColor(.gray)
+                        .foregroundColor(PT.textSecondary)
 
                     Spacer()
                 }
@@ -1293,7 +1432,7 @@ struct EditPostSheet: View {
                     Button("Cancel") {
                         dismiss()
                     }
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
                     .disabled(isSaving)
                 }
 
@@ -1518,16 +1657,16 @@ struct CommentsSheet: View {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(post.content)
                                 .font(.system(size: 13))
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
                                 .padding(.vertical, 8)
 
                             Divider()
-                                .overlay(Color.white.opacity(0.1))
+                                .overlay(PT.text.opacity(0.1))
 
                             if comments.isEmpty {
                                 Text("No comments yet. Be the first to comment!")
                                     .font(.system(size: 12))
-                                    .foregroundColor(.gray)
+                                    .foregroundColor(PT.textSecondary)
                                     .frame(maxWidth: .infinity)
                                     .padding(.top, 30)
                             } else {
@@ -1543,7 +1682,7 @@ struct CommentsSheet: View {
                                                     ).uppercased()
                                                 )
                                                 .font(.system(size: 13, weight: .bold))
-                                                .foregroundColor(.white)
+                                                .foregroundColor(PT.text)
                                             }
 
                                         VStack(alignment: .leading, spacing: 5) {
@@ -1553,13 +1692,13 @@ struct CommentsSheet: View {
 
                                             Text(comment.text)
                                                 .font(.system(size: 12))
-                                                .foregroundColor(.white)
+                                                .foregroundColor(PT.text)
                                         }
 
                                         Spacer()
                                     }
                                     .padding(12)
-                                    .background(Color.white.opacity(0.04))
+                                    .background(PT.text.opacity(0.04))
                                     .clipShape(RoundedRectangle(cornerRadius: 13))
                                 }
                             }
@@ -1576,9 +1715,9 @@ struct CommentsSheet: View {
                     HStack(spacing: 10) {
                         TextField("Write a comment...", text: $commentText)
                             .font(.system(size: 13))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .padding(13)
-                            .background(Color.white.opacity(0.07))
+                            .background(PT.text.opacity(0.07))
                             .clipShape(Capsule())
 
                         Button {
@@ -1589,13 +1728,13 @@ struct CommentsSheet: View {
                             Group {
                                 if isSending {
                                     ProgressView()
-                                        .tint(.black)
+                                        .tint(PT.onHighlight)
                                 } else {
                                     Image(systemName: "paperplane.fill")
                                         .font(.system(size: 17))
                                 }
                             }
-                            .foregroundColor(.black)
+                            .foregroundColor(PT.onHighlight)
                             .frame(width: 44, height: 44)
                             .background(mint)
                             .clipShape(Circle())
@@ -1611,7 +1750,6 @@ struct CommentsSheet: View {
             }
             .navigationTitle("Comments")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") {
@@ -1652,4 +1790,24 @@ struct CommentsSheet: View {
 #Preview {
     HomeFeedView()
         .preferredColorScheme(.dark)
+}
+
+// MARK: - Feed Video Player
+
+private struct FeedVideoPlayer: View {
+    let url: URL
+
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onDisappear {
+                player.pause()
+            }
+    }
 }
