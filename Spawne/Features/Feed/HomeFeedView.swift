@@ -45,6 +45,14 @@ struct HomeFeedView: View {
     @State private var showGameFilters = false
     @State private var selectedGames: Set<String> = []
 
+    @State private var likeCounts: [UUID: Int] = [:]
+    @State private var processingLikePostIDs: Set<UUID> = []
+
+    @State private var stories: [FeedStory] = []
+    @State private var showCreateStory = false
+    @State private var selectedStory: FeedStory?
+    @State private var storyError: String?
+
     // Follows the equipped reward theme (Sprint 4 global theme fix).
     private var purple: Color { PT.accent }
     private var mint: Color { PT.highlight }
@@ -93,6 +101,22 @@ struct HomeFeedView: View {
                 .filter { !$0.isEmpty }
             )
         ).sorted()
+    }
+
+    private var latestStoriesByAuthor: [FeedStory] {
+        let grouped = Dictionary(grouping: stories, by: \.authorId)
+        return grouped.values.compactMap { userStories in
+            userStories.max { $0.createdAt < $1.createdAt }
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private var myStory: FeedStory? {
+        guard let currentUserID else { return nil }
+        return latestStoriesByAuthor.first { $0.authorId == currentUserID }
+    }
+
+    private var otherStories: [FeedStory] {
+        latestStoriesByAuthor.filter { $0.authorId != currentUserID }
     }
 
     var body: some View {
@@ -192,7 +216,21 @@ struct HomeFeedView: View {
                     selectedGames: $selectedGames
                 )
             }
-            .alert(
+            .sheet(isPresented: $showCreateStory) {
+            CreateStoryView {
+                await loadStories()
+            }
+        }
+        .sheet(item: $selectedStory) { story in
+            StoryViewerView(
+                stories: stories,
+                initialStory: story,
+                currentUserID: currentUserID ?? ""
+            ) {
+                await loadStories()
+            }
+        }
+        .alert(
                 "Delete Post?",
                 isPresented: $showDeleteConfirmation
             ) {
@@ -252,6 +290,12 @@ struct HomeFeedView: View {
             let fetchedPosts = try await DatabaseService.shared.fetchPosts()
             posts = fetchedPosts
 
+            likeCounts = Dictionary(
+                uniqueKeysWithValues: fetchedPosts.map { ($0.id, $0.likes) }
+            )
+
+            await loadStories()
+
             // Load the accounts followed by the current user
             do {
                 followingUserIDs = try await DatabaseService.shared
@@ -302,6 +346,17 @@ struct HomeFeedView: View {
         }
 
         isLoading = false
+    }
+
+    @MainActor
+    private func loadStories() async {
+        do {
+            stories = try await DatabaseService.shared.fetchStories()
+            storyError = nil
+        } catch {
+            storyError = "Couldn't load stories."
+            print("Error loading stories: \\(error.localizedDescription)")
+        }
     }
 
     @MainActor
@@ -379,6 +434,7 @@ struct HomeFeedView: View {
 
             likedPosts.remove(post.id)
             savedPosts.remove(post.id)
+            likeCounts.removeValue(forKey: post.id)
 
             postToDelete = nil
             await loadPosts()
@@ -398,6 +454,11 @@ struct HomeFeedView: View {
         to post: FeedPost
     ) async -> FeedComment? {
 
+        let trimmedComment = comment.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        guard !trimmedComment.isEmpty else { return nil }
+
         guard let firestoreID = post.firestoreID else {
             feedError = "This sample post cannot receive saved comments."
             return nil
@@ -409,10 +470,14 @@ struct HomeFeedView: View {
             let newComment = try await DatabaseService.shared.addComment(
                 postId: firestoreID,
                 authorName: displayName,
-                text: comment
+                text: trimmedComment
             )
 
-            await loadPosts()
+            if let index = posts.firstIndex(where: { $0.id == post.id }) {
+                posts[index].comments.append(newComment)
+            }
+
+            feedError = nil
             return newComment
 
         } catch {
@@ -427,24 +492,27 @@ struct HomeFeedView: View {
     @MainActor
     private func toggleLike(for post: FeedPost) {
         guard let firestoreID = post.firestoreID else { return }
+        guard !processingLikePostIDs.contains(post.id) else { return }
 
         let wasLiked = likedPosts.contains(post.id)
+        let previousCount = likeCounts[post.id] ?? post.likes
+
+        processingLikePostIDs.insert(post.id)
 
         if wasLiked {
             likedPosts.remove(post.id)
+            likeCounts[post.id] = max(0, previousCount - 1)
         } else {
             likedPosts.insert(post.id)
+            likeCounts[post.id] = previousCount + 1
         }
 
-        Task {
+        Task { @MainActor in
             do {
                 try await DatabaseService.shared.toggleLike(
                     postId: firestoreID,
                     isLiked: wasLiked
                 )
-
-                await loadPosts()
-
             } catch {
                 if wasLiked {
                     likedPosts.insert(post.id)
@@ -452,9 +520,12 @@ struct HomeFeedView: View {
                     likedPosts.remove(post.id)
                 }
 
+                likeCounts[post.id] = previousCount
                 feedError = "Couldn't update like."
                 print(error.localizedDescription)
             }
+
+            processingLikePostIDs.remove(post.id)
         }
     }
 
@@ -552,64 +623,136 @@ struct HomeFeedView: View {
                 subtitle: "See what your friends are playing"
             )
 
+            if let storyError {
+                Text(storyError)
+                    .font(.system(size: 10))
+                    .foregroundColor(.red)
+            }
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
-                    storyItem(name: "Your story", symbol: "plus", isAdd: true, color: purple)
-                    storyItem(name: "Lujain", symbol: "person.fill", isAdd: false, color: .purple)
-                    storyItem(name: "Noor", symbol: "gamecontroller.fill", isAdd: false, color: .blue)
-                    storyItem(name: "Ahmed", symbol: "bolt.fill", isAdd: false, color: .orange)
-                    storyItem(name: "Sara", symbol: "star.fill", isAdd: false, color: .pink)
-                    storyItem(name: "Ali", symbol: "crown.fill", isAdd: false, color: mint)
+                    myStoryItem
+
+                    ForEach(otherStories) { story in
+                        storyItem(story)
+                    }
                 }
             }
         }
     }
 
-    private func storyItem(
-        name: String,
-        symbol: String,
-        isAdd: Bool,
-        color: Color
-    ) -> some View {
+    private var myStoryItem: some View {
         VStack(spacing: 7) {
-            ZStack(alignment: .bottomTrailing) {
-                Circle()
-                    .stroke(
-                        LinearGradient(
-                            colors: [purple, mint],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 2
-                    )
-                    .frame(width: 59, height: 59)
-
-                Circle()
-                    .fill(color.opacity(0.22))
-                    .frame(width: 51, height: 51)
-                    .overlay {
-                        Image(systemName: symbol)
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundColor(PT.text)
+            Button {
+                if let myStory {
+                    selectedStory = myStory
+                } else {
+                    showCreateStory = true
+                }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    if let myStory {
+                        storyCircle(
+                            mediaURL: myStory.mediaURL,
+                            fallbackSymbol: "person.fill",
+                            color: purple
+                        )
+                    } else {
+                        storyFallback(
+                            symbol: "person.fill",
+                            color: purple
+                        )
                     }
-                    .frame(width: 59, height: 59)
 
-                if isAdd {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 19, height: 19)
-                        .background(purple)
+                        .background(mint)
                         .clipShape(Circle())
                         .overlay(Circle().stroke(background, lineWidth: 2))
                 }
             }
+            .buttonStyle(.plain)
 
-            Text(name)
+            Text("Your story")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(PT.text.opacity(0.8))
         }
         .frame(width: 65)
+    }
+
+    private func storyItem(_ story: FeedStory) -> some View {
+        VStack(spacing: 7) {
+            Button {
+                selectedStory = story
+            } label: {
+                storyCircle(
+                    mediaURL: story.mediaURL,
+                    fallbackSymbol: "person.fill",
+                    color: purple
+                )
+            }
+            .buttonStyle(.plain)
+
+            Text(story.authorName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(PT.text.opacity(0.8))
+                .lineLimit(1)
+        }
+        .frame(width: 65)
+    }
+
+    private func storyCircle(
+        mediaURL: String,
+        fallbackSymbol: String,
+        color: Color
+    ) -> some View {
+        ZStack {
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        colors: [purple, mint],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2
+                )
+                .frame(width: 59, height: 59)
+
+            AsyncImage(url: URL(string: mediaURL)) { phase in
+                if let image = phase.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } else if phase.error != nil {
+                    storyFallback(
+                        symbol: fallbackSymbol,
+                        color: color
+                    )
+                } else {
+                    ProgressView()
+                        .tint(mint)
+                }
+            }
+            .frame(width: 51, height: 51)
+            .clipShape(Circle())
+        }
+        .frame(width: 59, height: 59)
+    }
+
+    private func storyFallback(
+        symbol: String,
+        color: Color
+    ) -> some View {
+        Circle()
+            .fill(color.opacity(0.22))
+            .frame(width: 51, height: 51)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundColor(PT.text)
+            }
     }
 
     // MARK: - Create Post
@@ -901,7 +1044,7 @@ struct HomeFeedView: View {
                 Image(systemName: "heart.fill")
                     .foregroundColor(.pink)
 
-                Text("\(post.likes) likes")
+                Text("\(likeCounts[post.id] ?? post.likes) likes")
                     .foregroundColor(PT.textSecondary)
 
                 Text("·")
@@ -995,7 +1138,7 @@ struct HomeFeedView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 15))
 
             } else if post.mediaType == "video" {
-                VideoPlayer(player: AVPlayer(url: url))
+                FeedVideoPlayer(url: url)
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 15))
 
@@ -1647,4 +1790,24 @@ struct CommentsSheet: View {
 #Preview {
     HomeFeedView()
         .preferredColorScheme(.dark)
+}
+
+// MARK: - Feed Video Player
+
+private struct FeedVideoPlayer: View {
+    let url: URL
+
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onDisappear {
+                player.pause()
+            }
+    }
 }
