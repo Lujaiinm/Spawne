@@ -70,28 +70,39 @@ struct PlayerPresence: Sendable {
     let message: String
     let visibility: ActivityVisibility
     let expiresAt: Date?
+    let sessionExpiresAt: Date?
+    let automatic: Bool
 
     nonisolated init(profile: [String: Any]) {
         status = (profile["status"] as? String).flatMap(PlayerActivityStatus.init(rawValue:)) ?? .online
         message = profile["statusMessage"] as? String ?? ""
         visibility = (profile["statusVisibility"] as? String).flatMap(ActivityVisibility.init(rawValue:)) ?? .everyone
         expiresAt = (profile["statusExpiresAt"] as? Timestamp)?.dateValue()
+        sessionExpiresAt = (profile["statusSessionExpiresAt"] as? Timestamp)?.dateValue()
+        // Mirrored documents contain the chosen status, not the owner-only mode flag.
+        automatic = profile["statusAutomatic"] as? Bool
+            ?? (profile["statusSessionExpiresAt"] == nil && profile["statusDurationMinutes"] == nil)
     }
 
-    nonisolated var effectiveStatus: PlayerActivityStatus {
-        if let expiresAt, expiresAt <= Date() { return .offline }
-        return status
+    nonisolated var chosenStatus: PlayerActivityStatus {
+        automatic ? .online : status
     }
 
-    nonisolated var effectiveMessage: String {
-        if let expiresAt, expiresAt <= Date() { return "" }
-        return message
+    nonisolated func displayStatus(at date: Date) -> PlayerActivityStatus {
+        guard let sessionExpiresAt, sessionExpiresAt > date else { return .offline }
+        if !automatic, let expiresAt, expiresAt <= date { return .offline }
+        return chosenStatus
     }
 
-    nonisolated func publicCardStatus(isPrivate: Bool) -> String {
-        guard !isPrivate, visibility == .everyone, expiresAt == nil else { return "" }
-        return status.rawValue
+    nonisolated func displayMessage(at date: Date) -> String {
+        displayStatus(at: date) == .offline ? "" : message
     }
+
+    nonisolated var effectiveStatus: PlayerActivityStatus { displayStatus(at: Date()) }
+    nonisolated var effectiveMessage: String { displayMessage(at: Date()) }
+
+    // The public directory must never contain a status that can become stale.
+    nonisolated func publicCardStatus(isPrivate: Bool) -> String { "" }
 
     @MainActor
     static func updates(for uid: String) -> AsyncStream<PlayerPresence?> {
@@ -100,39 +111,50 @@ struct PlayerPresence: Sendable {
                 stream.finish()
                 return
             }
-            let listener = Firestore.firestore().collection("playerPresence").document(uid)
-                .addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
-                    guard Auth.auth().currentUser?.uid == viewer else {
-                        stream.finish()
-                        return
+            let reference = Firestore.firestore().collection("playerPresence").document(uid)
+            let task = Task { @MainActor in
+                while !Task.isCancelled, Auth.auth().currentUser?.uid == viewer {
+                    let listener = reference.addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
+                        guard Auth.auth().currentUser?.uid == viewer else { return }
+                        guard error == nil, let snapshot else { stream.yield(nil); return }
+                        guard !snapshot.metadata.isFromCache, !snapshot.metadata.hasPendingWrites else { return }
+                        guard let fields = snapshot.data(), fields["status"] is String else {
+                            stream.yield(nil)
+                            return
+                        }
+                        stream.yield(PlayerPresence(profile: fields))
                     }
-                    guard error == nil, let snapshot, !snapshot.metadata.isFromCache,
-                          !snapshot.metadata.hasPendingWrites,
-                          let fields = snapshot.data(), fields["status"] is String else {
-                        stream.yield(nil)
-                        return
+                    // Recheck access, since a friendship/privacy change may not update the presence document.
+                    do {
+                        let snapshot = try await reference.getDocument(source: .server)
+                        guard !Task.isCancelled, Auth.auth().currentUser?.uid == viewer else {
+                            listener.remove()
+                            break
+                        }
+                        stream.yield(snapshot.data().flatMap { $0["status"] is String ? PlayerPresence(profile: $0) : nil })
+                    } catch {
+                        if !Task.isCancelled { stream.yield(nil) }
                     }
-                    stream.yield(PlayerPresence(profile: fields))
+                    // Reattach to recover from previously denied permissions.
+                    do { try await Task.sleep(for: .seconds(10)) } catch {
+                        listener.remove()
+                        break
+                    }
+                    listener.remove()
                 }
-            stream.onTermination = { _ in listener.remove() }
+                stream.finish()
+            }
+            stream.onTermination = { _ in task.cancel() }
         }
     }
 }
 
 struct SharedActivityLabel: View {
     let userID: String
-    let legacyActivity: String
     @State private var presence: PlayerPresence?
 
     var body: some View {
-        TimelineView(.explicit([.now, presence?.expiresAt ?? .distantFuture].sorted())) { context in
-            if let presence, presence.expiresAt.map({ $0 > context.date }) ?? true {
-                let text = [presence.status.rawValue, presence.message].filter { !$0.isEmpty }.joined(separator: " · ")
-                Text(text).foregroundStyle(presence.status.color).lineLimit(2)
-            } else if !legacyActivity.isEmpty {
-                Text(legacyActivity).foregroundStyle(PT.textSecondary).lineLimit(1)
-            }
-        }
+        PresenceStatusText(presence: presence)
         .font(.footnote)
         .task(id: userID) {
             presence = nil
@@ -141,6 +163,23 @@ struct SharedActivityLabel: View {
             }
             presence = nil
         }
+    }
+}
+
+// A local clock update also handles force-quit/network loss without another Firestore write.
+struct PresenceStatusText: View {
+    let presence: PlayerPresence?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if let presence {
+                let status = presence.displayStatus(at: context.date)
+                let text = [status.rawValue, presence.displayMessage(at: context.date)]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                Text(text).foregroundStyle(status.color).lineLimit(2)
+            }
+        }
+        .font(.footnote)
     }
 }
 
@@ -178,6 +217,8 @@ struct ActivityStatusView: View {
     @Binding var statusExpiresAt: Date?
 
     @State private var draftStatus: PlayerActivityStatus = .online
+    @State private var automatic = true
+    @State private var savedPresence: PlayerPresence?
     @State private var message = ""
     @State private var visibility: ActivityVisibility = .everyone
     @State private var durationMinutes = 0
@@ -260,10 +301,29 @@ struct ActivityStatusView: View {
                         .font(.title2)
                         .fontWeight(.bold)
 
-                    Text("Choose a status and tap Save status below.")
+                    Text("Choose automatic presence or a manual status, then tap Save status.")
                         .font(.subheadline)
                         .foregroundColor(PT.textSecondary)
                 }
+
+                Toggle(isOn: Binding(
+                    get: { automatic },
+                    set: { value in
+                        automatic = value
+                        if value { draftStatus = .online; durationMinutes = 0 }
+                        hasEdits = true
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Automatic presence").font(.subheadline.bold())
+                        Text("Online while using Spawne; Offline when you leave.")
+                            .font(.caption).foregroundStyle(PT.textSecondary)
+                    }
+                }
+                .tint(mint)
+                .padding()
+                .background(cardColor, in: RoundedRectangle(cornerRadius: 14))
+                .disabled(isLoading || isSaving || userId == nil)
 
                 // Available status options
 
@@ -290,7 +350,7 @@ struct ActivityStatusView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
 
-                        Text("Your status is manually selected. Game activity is not automatically detected.")
+                        Text("Automatic presence follows app usage. You can override it with a manual status while using Spawne. Game activity is not detected automatically.")
                             .font(.caption)
                             .foregroundColor(PT.textSecondary)
 
@@ -319,11 +379,15 @@ struct ActivityStatusView: View {
 
         .task {
             while !Task.isCancelled {
-                if let expires = statusExpiresAt, expires <= Date() {
-                    selectedStatus = .offline
-                    savedMessage = ""
-                    statusExpiresAt = nil
-                    if !hasEdits { draftStatus = .offline; message = ""; durationMinutes = 0 }
+                if let savedPresence {
+                    selectedStatus = savedPresence.effectiveStatus
+                    savedMessage = savedPresence.effectiveMessage
+                    statusExpiresAt = savedPresence.expiresAt.flatMap { $0 > Date() ? $0 : nil }
+                    if !hasEdits, !savedPresence.automatic, let expiry = savedPresence.expiresAt, expiry <= Date() {
+                        draftStatus = .offline
+                        message = ""
+                        durationMinutes = 0
+                    }
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -369,19 +433,21 @@ struct ActivityStatusView: View {
                     .font(.caption).foregroundColor(PT.gold)
             }
 
-            Text("Duration").font(.subheadline.bold())
-            Picker("Duration", selection: Binding(
-                get: { durationMinutes },
-                set: { durationMinutes = $0; hasEdits = true }
-            )) {
-                ForEach(durations, id: \.self) { minutes in
-                    Text(durationLabel(minutes)).tag(minutes)
+            if !automatic {
+                Text("Duration").font(.subheadline.bold())
+                Picker("Duration", selection: Binding(
+                    get: { durationMinutes },
+                    set: { durationMinutes = $0; hasEdits = true }
+                )) {
+                    ForEach(durations, id: \.self) { minutes in
+                        Text(durationLabel(minutes)).tag(minutes)
+                    }
                 }
+                .pickerStyle(.menu)
+                .tint(mint)
+                Text("Timed manual statuses return to Offline when the duration ends. Saving starts the duration again.")
+                    .font(.caption).foregroundColor(PT.textSecondary)
             }
-            .pickerStyle(.menu)
-            .tint(mint)
-            Text("Timed statuses return to Offline when the duration ends. Saving starts the selected duration again.")
-                .font(.caption).foregroundColor(PT.textSecondary)
 
             Button {
                 Task { await saveStatus(draftStatus) }
@@ -488,7 +554,8 @@ struct ActivityStatusView: View {
                     status,
                     message: message,
                     visibility: visibility,
-                    durationMinutes: durationMinutes
+                    durationMinutes: durationMinutes,
+                    automatic: automatic
                 )
 
             guard Auth.auth().currentUser?.uid == uid else { return }
@@ -538,15 +605,18 @@ struct ActivityStatusView: View {
 
     private func applySaved(_ data: [String: Any]) {
         let presence = PlayerPresence(profile: data)
+        savedPresence = presence
         selectedStatus = presence.effectiveStatus
         savedMessage = presence.effectiveMessage
         statusExpiresAt = presence.expiresAt.flatMap { $0 > Date() ? $0 : nil }
         if !hasEdits {
-            draftStatus = presence.effectiveStatus
-            message = presence.effectiveMessage
+            automatic = presence.automatic
+            let expired = presence.expiresAt.map { $0 <= Date() } ?? false
+            draftStatus = expired && !automatic ? .offline : presence.chosenStatus
+            message = expired && !automatic ? "" : presence.message
             visibility = presence.visibility
             let saved = data["statusDurationMinutes"] as? Int ?? 0
-            durationMinutes = statusExpiresAt == nil ? 0 : (durations.contains(saved) ? saved : 0)
+            durationMinutes = automatic || statusExpiresAt == nil ? 0 : (durations.contains(saved) ? saved : 0)
         }
     }
 
@@ -663,6 +733,7 @@ struct ActivityStatusView: View {
 
         Button {
 
+            automatic = false
             draftStatus = status
             hasEdits = true
 

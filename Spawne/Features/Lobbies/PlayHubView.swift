@@ -22,6 +22,9 @@ struct PlayHubView: View {
     @State private var uid: String?
     @State private var authHandle: AuthStateDidChangeListenerHandle?
     @State private var liveRooms: ListenerRegistration?
+    @State private var gameCount: Int?
+    @State private var gameCountListener: ListenerRegistration?
+    @State private var gameCountError = false
     @State private var session = UUID()
     @State private var busy = false
     @State private var loading = true
@@ -125,12 +128,34 @@ struct PlayHubView: View {
         }
     }
 
+    private var libraryDetail: String {
+        if gameCountError { return "Open library to retry" }
+        guard let gameCount else { return "Loading…" }
+        return gameCount == 1 ? "1 game in library" : "\(gameCount) games in library"
+    }
+
+    private func observeGameCount(_ id: String?, token: UUID) {
+        gameCountListener?.remove()
+        gameCountListener = nil
+        gameCount = nil
+        gameCountError = false
+        guard let id, friend == nil else { return }
+        gameCountListener = DiscoverView.Game.libraryQuery(for: id).addSnapshotListener { snapshot, error in
+            let count = snapshot.map { DiscoverView.Game.ownedGames(from: $0).count }
+            Task { @MainActor in
+                guard session == token, Auth.auth().currentUser?.uid == id else { return }
+                gameCount = count
+                gameCountError = error != nil
+            }
+        }
+    }
+
     private var hub: some View {
         page {
             hero
 
             LazyVGrid(columns: columns, spacing: 10) {
-                tile("Game library", "4 games connected", icon: "books.vertical", color: .purple) {
+                tile("Game library", libraryDetail, icon: "books.vertical", color: .purple) {
                     activeDestination = .gameLibrary
                 }
                 tile("Daily drop", dailyDropDetail, icon: dropStore.hasPlayedToday ? "checkmark.seal" : "bolt", color: accent) {
@@ -448,6 +473,7 @@ struct PlayHubView: View {
             showingCreateLobby = false
         }
         uid = id
+        observeGameCount(id, token: token)
         watchMajlis()
         rooms = []
         busy = false

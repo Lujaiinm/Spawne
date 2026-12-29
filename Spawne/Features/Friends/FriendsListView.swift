@@ -145,9 +145,16 @@ struct FriendsListView: View {
                     if results.isEmpty {
                         emptyState
                     } else if filter == .friends {
-                        section("Playing", players: results.filter(\.isPlaying))
-                        // A non-playing public card is not proof of online presence.
-                        section("Other friends", players: results.filter { !$0.isPlaying })
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let playing = results.filter {
+                                social.presenceByID[$0.id]?.displayStatus(at: context.date) == .inGame
+                            }
+                            let playingIDs = Set(playing.map(\.id))
+                            VStack(alignment: .leading, spacing: 8) {
+                                section("Playing", players: playing)
+                                section("Other friends", players: results.filter { !playingIDs.contains($0.id) })
+                            }
+                        }
                     } else {
                         ForEach(results) { player in playerRow(player) }
                     }
@@ -317,7 +324,7 @@ struct FriendsListView: View {
                     Text(player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle)
                         .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
                     if !player.handle.isEmpty {
-                        SharedActivityLabel(userID: player.id, legacyActivity: player.activity)
+                        PresenceStatusText(presence: social.presenceByID[player.id])
                     }
                     if follow.isReady, let status = followStatus(for: player) {
                         Text(status)

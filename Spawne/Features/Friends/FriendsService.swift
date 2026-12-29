@@ -51,6 +51,8 @@ final class FriendsService: ObservableObject {
     enum Action { case send, accept, remove }
 
     @Published private(set) var players: [FriendPlayer] = []
+    @Published private(set) var presenceByID: [String: PlayerPresence] = [:]
+    private var presenceTasks: [String: Task<Void, Never>] = [:]
     @Published private(set) var connections: [String: Connection] = [:]
     @Published private(set) var hasSharedCard = false
     @Published private(set) var directoryLoaded = false
@@ -103,6 +105,9 @@ final class FriendsService: ObservableObject {
         listeners.forEach { $0.remove() }
         listeners.removeAll()
         players = []
+        presenceTasks.values.forEach { $0.cancel() }
+        presenceTasks.removeAll()
+        presenceByID.removeAll()
         connections = [:]
         hasSharedCard = false
         directoryLoaded = false
@@ -111,6 +116,22 @@ final class FriendsService: ObservableObject {
         pendingPlayerIDs = []
         errorMessage = nil
         activeUID = nil
+    }
+
+    private func observePlayerPresence(_ players: [FriendPlayer], token: UUID) {
+        let ids = Set(players.map(\.id))
+        for id in Array(presenceTasks.keys) where !ids.contains(id) {
+            presenceTasks.removeValue(forKey: id)?.cancel()
+            presenceByID.removeValue(forKey: id)
+        }
+        for id in ids where presenceTasks[id] == nil {
+            presenceTasks[id] = Task { [weak self] in
+                for await presence in PlayerPresence.updates(for: id) {
+                    guard !Task.isCancelled, let self, self.session == token else { return }
+                    self.presenceByID[id] = presence
+                }
+            }
+        }
     }
 
     private func connect(_ uid: String, token: UUID) {
@@ -141,6 +162,7 @@ final class FriendsService: ObservableObject {
                 guard snapshot != nil else { return }
                 self.hasSharedCard = sharedCard
                 self.players = rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                self.observePlayerPresence(rows, token: token)
                 self.directoryLoaded = true
             }
         }

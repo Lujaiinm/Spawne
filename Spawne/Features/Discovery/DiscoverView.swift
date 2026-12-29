@@ -29,7 +29,6 @@ struct DiscoverView: View {
         _searchText = State(initialValue: gameName)
         _selectedTab = State(initialValue: favoritesOnly ? "Favorites" : "All games")
     }
-    @State private var showPlatforms = false
 
     // MARK: Firebase states
     @State private var games: [Game] = []
@@ -41,12 +40,6 @@ struct DiscoverView: View {
     @State private var gameToRemove: Game?
     @State private var showRemoveConfirmation = false
     let tabs = ["All games", "Favorites", "Wishlist"]
-    let platforms = [
-        "Steam",
-        "PlayStation",
-        "Xbox",
-        "Nintendo Switch"
-    ]
 
     // MARK: Game model
     struct Game: Identifiable {
@@ -101,6 +94,10 @@ struct DiscoverView: View {
                     == .orderedAscending
             }
         }
+        static func ownedGames(from snapshot: QuerySnapshot) -> [Game] {
+            fromLibrarySnapshot(snapshot).filter { $0.collection == "library" }
+        }
+
         // Earlier builds seeded these exact account-scoped rows into Firestore.
         private static func isLegacySample(documentID: String, data: [String: Any]) -> Bool {
             let samples: [String: (String, String, Int)] = [
@@ -181,8 +178,6 @@ struct DiscoverView: View {
                         .font(.largeTitle)
                         .fontWeight(.bold)
                 }
-                // Connect another platform
-                platformSection
                 // Browse external game catalog
                 NavigationLink {
                     GameCatalogView()
@@ -674,67 +669,6 @@ struct DiscoverView: View {
             visibilityError = error.localizedDescription
         }
     }
-    var platformSection: some View {
-        VStack(spacing: 12) {
-            Button {
-                withAnimation(.easeInOut) {
-                    showPlatforms.toggle()
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "plus")
-                        .font(.title2)
-                        .foregroundColor(mint)
-                        .padding(12)
-                        .background(mint.opacity(0.1))
-                        .cornerRadius(12)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Connect another platform")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                        Text("Platform integration is coming soon.")
-                            .font(.caption2)
-                            .foregroundColor(PT.textSecondary)
-                    }
-                    Spacer()
-                    Image(
-                        systemName: showPlatforms
-                        ? "chevron.up" : "chevron.down"
-                    )
-                    .foregroundColor(PT.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-            if showPlatforms {
-                ForEach(platforms, id: \.self) { platform in
-                    Divider()
-                    HStack(spacing: 12) {
-                        Image(systemName: "gamecontroller")
-                            .font(.title3)
-                            .foregroundColor(mint)
-                            .frame(width: 30)
-                        Text(platform)
-                            .font(.subheadline)
-                            .fontWeight(.medium)
-                        Spacer()
-                        // Future platform integration
-                        Text("Coming soon")
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(violet)
-                            .cornerRadius(8)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-        }
-        .padding()
-        .background(cardColor)
-        .cornerRadius(16)
-    }
-
     // MARK: Reusable game card
     func gameCard(game: Game) -> some View {
         VStack(alignment: .leading, spacing: 8) {
