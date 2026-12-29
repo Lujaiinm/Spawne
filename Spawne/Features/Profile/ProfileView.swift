@@ -19,8 +19,6 @@ struct ProfileView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
-    @State private var libraryListener: ListenerRegistration?
-    @State private var librarySession = UUID()
     @State private var activityStatus: PlayerActivityStatus = .offline
     @State private var activityPresence: PlayerPresence?
     @State private var activityListener: ListenerRegistration?
@@ -76,6 +74,7 @@ struct ProfileView: View {
                     }
                 }
             }
+            .task { await observeLibrary() }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
@@ -113,9 +112,6 @@ struct ProfileView: View {
                 await loadProfileSettings()
             }
             .task {
-                await observeLibrary()
-            }
-            .task {
                 await observeActivity()
                 while !Task.isCancelled {
                     if let activityPresence { activityStatus = activityPresence.effectiveStatus }
@@ -127,10 +123,6 @@ struct ProfileView: View {
                 activitySession = UUID()
                 activityListener?.remove()
                 activityListener = nil
-
-                librarySession = UUID()
-                libraryListener?.remove()
-                libraryListener = nil
             }
             .onChange(of: dailyLimit) { _, _ in
                 scheduleGuardianSave()
@@ -785,45 +777,27 @@ struct ProfileView: View {
     }
 
     private func observeLibrary() async {
-        libraryListener?.remove()
         libraryError = nil
-
-        let session = UUID()
-        librarySession = session
-
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-
-            guard !Task.isCancelled,
-                  librarySession == session else {
-                return
-            }
-
-            libraryListener = DiscoverView.Game.libraryQuery(
-                for: uid
-            ).addSnapshotListener { snapshot, error in
-
-                let games = snapshot.map { DiscoverView.Game.ownedGames(from: $0) }
-
-                let message = error?.localizedDescription
-
-                Task { @MainActor in
-                    guard librarySession == session,
-                          AuthService.shared.currentUserId == uid else {
-                        return
-                    }
-
-                    libraryGames = games
-                    libraryError = message
+            try Task.checkCancellation()
+            let (updates, continuation) = AsyncThrowingStream<[DiscoverView.Game], Error>
+                .makeStream(bufferingPolicy: .bufferingNewest(1))
+            let listener = DiscoverView.Game.libraryQuery(for: uid).addSnapshotListener { snapshot, error in
+                if let error {
+                    continuation.finish(throwing: error)
+                } else if let snapshot {
+                    continuation.yield(DiscoverView.Game.ownedGames(from: snapshot))
                 }
             }
+            defer { listener.remove() }
 
-        } catch {
-            guard !Task.isCancelled,
-                  librarySession == session else {
-                return
+            for try await games in updates {
+                guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
+                libraryGames = games
             }
-
+        } catch {
+            guard !Task.isCancelled else { return }
             libraryGames = nil
             libraryError = error.localizedDescription
         }
@@ -840,10 +814,10 @@ struct ProfileView: View {
                     .foregroundStyle(PT.textSecondary)
 
             } else if let libraryGames {
-                let favorites = libraryGames.filter { $0.collection == "library" && $0.favorite }
+                let favorites = libraryGames.filter(\.isLibraryFavorite)
 
                 if favorites.isEmpty {
-                    Text("Tap a heart in Game Library to add a favorite.")
+                    Text("Tap the heart on a game in your library. When it fills in, the game will appear here.")
                         .foregroundStyle(PT.textSecondary)
 
                 } else {

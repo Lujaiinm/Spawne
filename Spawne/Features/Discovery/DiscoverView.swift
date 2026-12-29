@@ -42,7 +42,7 @@ struct DiscoverView: View {
     let tabs = ["All games", "Favorites", "Wishlist"]
 
     // MARK: Game model
-    struct Game: Identifiable {
+    struct Game: Identifiable, Sendable {
         let id: String
         let name: String
         let initials: String
@@ -57,6 +57,8 @@ struct DiscoverView: View {
         var released: String = ""
         var collection: String = "library"
         var playStatus: String = "Not started"
+        var isLibraryFavorite: Bool { collection == "library" && favorite }
+
         static func libraryQuery(for userID: String) -> Query {
             Firestore.firestore()
                 .collection("games")
@@ -143,9 +145,7 @@ struct DiscoverView: View {
     var filteredGames: [Game] {
         switch selectedTab {
         case "Favorites":
-            return searchedGames.filter {
-                $0.collection == "library" && $0.favorite
-            }
+            return searchedGames.filter(\.isLibraryFavorite)
         case "Wishlist":
             return searchedGames.filter {
                 $0.collection == "wishlist"
@@ -467,12 +467,6 @@ struct DiscoverView: View {
                     "favorite": newFavoriteValue,
                     "updatedAt": FieldValue.serverTimestamp()
                 ])
-            if let index = games.firstIndex(where: {
-                $0.id == game.id
-            }) {
-                games[index].favorite = newFavoriteValue
-            }
-            print("Favorite updated: \(game.name)")
         } catch {
             errorMessage =
                 "Unable to update favorite: \(error.localizedDescription)"
@@ -671,7 +665,7 @@ struct DiscoverView: View {
     // MARK: Reusable game card
     func gameCard(game: Game) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topTrailing) {
+            Group {
                 if let rawgId = game.rawgId {
                     NavigationLink {
                         GameDetailsView(
@@ -692,6 +686,8 @@ struct DiscoverView: View {
                 } else {
                     gameCover(game: game)
                 }
+            }
+            .overlay(alignment: .topTrailing) {
                 if game.collection == "library" {
                     Button {
                         Task {
@@ -708,12 +704,20 @@ struct DiscoverView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(savingGameIds.contains(game.id))
+                    .accessibilityLabel(game.favorite ? "Remove \(game.name) from favorites" : "Add \(game.name) to favorites")
                     .padding(8)
                 }
             }
             .overlay(alignment: .topLeading) {
                 Menu {
                     if game.collection == "library" {
+                        Button {
+                            Task { await toggleFavorite(game: game) }
+                        } label: {
+                            Label(game.favorite ? "Remove from Favorites" : "Add to Favorites",
+                                  systemImage: game.favorite ? "heart.slash" : "heart")
+                        }
+                        .disabled(savingGameIds.contains(game.id))
                         Button {
                             gameToEdit = game
                             showPlayStatusOptions = true
