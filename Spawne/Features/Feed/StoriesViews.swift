@@ -26,8 +26,8 @@ struct CreateStoryView: View {
 
     @State private var previewPlayer: AVPlayer?
 
-    private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
-    private let background = Color(red: 0.055, green: 0.055, blue: 0.08)
+    private var mint: Color { PT.highlight }
+    private var background: Color { PT.bg }
 
     var body: some View {
         NavigationStack {
@@ -39,7 +39,7 @@ struct CreateStoryView: View {
 
                         Text("Create your story")
                             .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
                         PhotosPicker(
@@ -54,7 +54,7 @@ struct CreateStoryView: View {
                             .foregroundColor(mint)
                             .frame(maxWidth: .infinity)
                             .padding(14)
-                            .background(Color.white.opacity(0.07))
+                            .background(PT.text.opacity(0.07))
                             .clipShape(RoundedRectangle(cornerRadius: 13))
                         }
                         .onChange(of: selectedItem) { _, newItem in
@@ -73,7 +73,7 @@ struct CreateStoryView: View {
                         } else {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 18)
-                                    .fill(Color.white.opacity(0.05))
+                                    .fill(PT.text.opacity(0.05))
 
                                 VStack(spacing: 10) {
                                     Image(systemName: "plus.square.dashed")
@@ -82,7 +82,7 @@ struct CreateStoryView: View {
                                     Text("Choose media to preview your story")
                                         .font(.system(size: 12))
                                 }
-                                .foregroundColor(.gray)
+                                .foregroundColor(PT.textSecondary)
                             }
                             .frame(height: 300)
                         }
@@ -90,25 +90,25 @@ struct CreateStoryView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Add text to your story")
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
 
                             TextField("Write something...", text: $overlayText)
                                 .font(.system(size: 14))
-                                .foregroundColor(.white)
+                                .foregroundColor(PT.text)
                                 .tint(mint)
                                 .padding(13)
-                                .background(Color.white.opacity(0.07))
+                                .background(PT.text.opacity(0.07))
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
 
                             Text("You can drag the text on the preview to change its position.")
                                 .font(.system(size: 10))
-                                .foregroundColor(.gray)
+                                .foregroundColor(PT.textSecondary)
                         }
 
                         if let errorMessage {
                             Text(errorMessage)
                                 .font(.system(size: 12))
-                                .foregroundColor(.red)
+                                .foregroundColor(PT.danger)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
@@ -120,13 +120,13 @@ struct CreateStoryView: View {
                             HStack {
                                 if isPublishing {
                                     ProgressView()
-                                        .tint(.black)
+                                        .tint(PT.onHighlight)
                                 } else {
                                     Text("Share Story")
                                         .fontWeight(.bold)
                                 }
                             }
-                            .foregroundColor(.black)
+                            .foregroundColor(PT.onHighlight)
                             .frame(maxWidth: .infinity)
                             .padding(15)
                             .background(mint)
@@ -147,13 +147,12 @@ struct CreateStoryView: View {
                         previewPlayer?.pause()
                         dismiss()
                     }
-                    .foregroundColor(.gray)
+                    .foregroundColor(PT.textSecondary)
                     .disabled(isPublishing)
                 }
             }
             .toolbarTitleDisplayMode(.inline)
         }
-        .preferredColorScheme(.dark)
         .onDisappear {
             previewPlayer?.pause()
         }

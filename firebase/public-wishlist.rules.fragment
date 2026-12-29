@@ -1,0 +1,17 @@
+// Add inside match /databases/{database}/documents.
+// Existing owner rules for writing games and preferences remain in effect.
+match /games/{gameID} {
+  function hasPublicWishlist(owner) {
+    let profile = get(/databases/$(database)/documents/users/$(owner)).data;
+    return exists(/databases/$(database)/documents/spawnePlayersPublic/$(owner))
+      && profile.get('isPrivate', false) == false
+      && profile.get('wishlistVisibility', 'private') == 'public';
+  }
+
+  // The public profile queries by userId and collection == 'wishlist'.
+  allow list: if request.auth != null
+    && request.query.limit != null && request.query.limit <= 50
+    && resource.data.userId != request.auth.uid
+    && resource.data.collection == 'wishlist'
+    && hasPublicWishlist(resource.data.userId);
+}

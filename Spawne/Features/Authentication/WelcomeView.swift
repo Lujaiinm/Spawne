@@ -4,29 +4,26 @@ struct SpawneMark: View {
     var size: CGFloat
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28)
-                .fill(Color(red: 0.15, green: 0.09, blue: 0.28))
-            RoundedRectangle(cornerRadius: size * 0.28)
-                .strokeBorder(PT.text.opacity(0.19))
-            Path { path in
-                path.move(to: CGPoint(x: size * 0.65, y: size * 0.22))
-                path.addLine(to: CGPoint(x: size * 0.35, y: size * 0.22))
-                path.addLine(to: CGPoint(x: size * 0.24, y: size * 0.44))
-                path.addLine(to: CGPoint(x: size * 0.65, y: size * 0.55))
-                path.addLine(to: CGPoint(x: size * 0.56, y: size * 0.77))
-                path.addLine(to: CGPoint(x: size * 0.30, y: size * 0.77))
-                path.move(to: CGPoint(x: size * 0.70, y: size * 0.39))
-                path.addLine(to: CGPoint(x: size * 0.79, y: size * 0.23))
-            }
-            .stroke(
-                LinearGradient(colors: [.white, Color(red: 0.73, green: 0.60, blue: 1)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                style: StrokeStyle(lineWidth: size * 0.078, lineCap: .round, lineJoin: .round)
-            )
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        Image("SpawneLogo")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.23))
+            .accessibilityHidden(true)
+    }
+}
+
+struct SpawneAuthButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color(spawneHex: isEnabled ? "241238" : "61586C"))
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(.white, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.black.opacity(0.15)))
+            .opacity(configuration.isPressed ? 0.84 : 1)
     }
 }
 
@@ -52,7 +49,7 @@ struct WelcomeView: View {
                     VStack(spacing: 24) {
                         Spacer(minLength: 36)
                         VStack(spacing: 18) {
-                            SpawneMark(size: 108)
+                            SpawneMark(size: 152)
                             Text("spawne")
                                 .font(.system(size: 64, weight: .black, design: .rounded))
                                 .tracking(-3)
@@ -66,11 +63,9 @@ struct WelcomeView: View {
                             Label("Log in / Register", systemImage: "arrow.right")
                                 .labelStyle(.titleAndIcon)
                                 .font(.headline)
-                                .foregroundStyle(Color(red: 0.10, green: 0.05, blue: 0.19))
-                                .frame(maxWidth: .infinity, minHeight: 54)
-                                .background(Color(red: 0.78, green: 0.69, blue: 1), in: RoundedRectangle(cornerRadius: 16))
+
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SpawneAuthButtonStyle())
                     }
                     .padding(24)
                     .frame(maxWidth: 420)

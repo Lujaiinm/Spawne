@@ -388,7 +388,6 @@ struct CreatePostView: View {
                 .padding(20)
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     // MARK: - Media Button

@@ -26,6 +26,7 @@ struct FriendsListView: View {
     @Environment(\.dynamicTypeSize) private var actionSize
     private typealias Player = FriendPlayer
     @StateObject private var social = FriendsService()
+    @State private var profilePlayer: Player?
     @State private var chatFriend: Player?
     @State private var lobbyFriend: Player?
     @State private var removal: Removal?
@@ -164,6 +165,9 @@ struct FriendsListView: View {
         }
         .onAppear { social.start(); follow.start() }
         .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
+        .sheet(item: $profilePlayer) { player in
+            PublicPlayerProfileView(player: player)
+        }
         .fullScreenCover(item: $chatFriend) { friend in
             FriendConversation(friend: friend)
         }
@@ -320,7 +324,19 @@ struct FriendsListView: View {
                     .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
                     .frame(width: 42, height: 42).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(player.name).font(.subheadline.bold())
+                    Button {
+                        profilePlayer = player
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(player.name).font(.subheadline.bold())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(PT.textSecondary)
+                        }
+                        .foregroundStyle(PT.text)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(player.name)’s profile")
                     Text(player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle)
                         .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
                     if !player.handle.isEmpty {

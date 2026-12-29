@@ -547,7 +547,7 @@ struct DiscoverView: View {
                     Text("Wishlist Visibility")
                         .font(.subheadline)
                         .fontWeight(.semibold)
-                    Text("Save a visibility preference for future wishlist sharing.")
+                    Text("A public wishlist can appear on your shared player profile. A private profile hides it.")
                         .font(.caption)
                         .foregroundColor(PT.textSecondary)
                 }
@@ -561,17 +561,16 @@ struct DiscoverView: View {
                 value: "private"
             )
             privacyOption(
-                title: "Friends only",
-                subtitle: "Your accepted friends",
-                icon: "person.2.fill",
-                value: "friends"
+                title: "Public",
+                subtitle: "Signed-in players who can view your shared profile",
+                icon: "globe",
+                value: "public"
             )
-            privacyOption(
-                title: "Followers",
-                subtitle: "People who follow you",
-                icon: "person.3.fill",
-                value: "followers"
-            )
+            if wishlistVisibilityLoaded && ["friends", "followers"].contains(wishlistVisibility) {
+                Text("Your saved preference keeps this wishlist hidden on other profiles.")
+                    .font(.caption)
+                    .foregroundColor(PT.textSecondary)
+            }
             if !wishlistVisibilityLoaded && visibilityError.isEmpty {
                 ProgressView()
                     .tint(mint)
