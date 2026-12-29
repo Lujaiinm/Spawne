@@ -11,6 +11,7 @@ struct PlayHubView: View {
     }
 
     @State private var activeDestination: Destination?
+    @State private var featuredTournament: TournamentModel?
 
     private let service = LobbyService()
     private enum BrowserTab: String, CaseIterable { case all = "All", gaming = "Gaming", majlis = "Majlis" }
@@ -81,7 +82,7 @@ struct PlayHubView: View {
                     case .rewards:
                         RewardsView()
                     case .bracket:
-                        TournamentView()
+                        TournamentView(initialTournamentID: featuredTournament?.id)
                     }
                 }
             }
@@ -171,8 +172,22 @@ struct PlayHubView: View {
             Button {
                 activeDestination = .bracket
             } label: {
-                line("Tournaments", "View events, brackets and your registration",
-                     icon: "trophy", trailing: "›", color: .orange)
+                if let featuredTournament {
+                    HStack(spacing: 12) {
+                        TournamentThumbnail(event: featuredTournament)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Tournaments").font(.headline)
+                            Text(featuredTournament.title).font(.subheadline).foregroundStyle(PT.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(PT.textSecondary)
+                    }
+                    .padding(12)
+                    .ptCard(radius: 16)
+                } else {
+                    line("Tournaments", "View events, brackets and your registration",
+                         icon: "trophy", trailing: "›", color: .orange)
+                }
             }
             .buttonStyle(.plain)
 
@@ -181,6 +196,20 @@ struct PlayHubView: View {
                 gameTile("Valorant", color: .pink)
                 gameTile("Overwatch 2", color: .orange)
                 gameTile("Fortnite", color: .purple)
+            }
+        }
+        .task(id: uid) {
+            guard uid != nil else {
+                featuredTournament = nil
+                return
+            }
+            do {
+                for try await events in ProfileAndTournamentService.shared.observeTournaments() {
+                    guard !Task.isCancelled else { return }
+                    featuredTournament = TournamentModel.featured(in: events)
+                }
+            } catch {
+                if !Task.isCancelled { featuredTournament = nil }
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {

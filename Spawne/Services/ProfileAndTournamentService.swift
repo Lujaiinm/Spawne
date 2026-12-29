@@ -12,8 +12,41 @@ final class ProfileAndTournamentService {
 
     func loadProfile() async throws -> UserProfileModel {
         let uid = try await AuthService.shared.signInIfNeeded()
-        let snapshot = try await db.collection("users").document(uid).getDocument()
-        return UserProfileModel(data: snapshot.data() ?? [:])
+        let user = db.collection("users").document(uid)
+        let snapshot = try await user.getDocument()
+        let profile = UserProfileModel(data: snapshot.data() ?? [:])
+        if profile.avatarURL != nil || profile.bannerURL != nil {
+            try? await syncSharedProfilePhotos(for: user)
+        }
+        return profile
+    }
+
+    private func syncSharedProfilePhotos(for user: DocumentReference) async throws {
+        let media = db.collection("playerProfilePhotos").document(user.documentID)
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let data = try transaction.getDocument(user).data() ?? [:]
+                let current = try transaction.getDocument(media).data()
+                let uploads = Self.profilePhotoFields(data)
+                if current?["avatarURL"] as? String != uploads["avatarURL"]
+                    || current?["bannerURL"] as? String != uploads["bannerURL"] {
+                    transaction.setData(uploads, forDocument: media)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+    }
+
+    private nonisolated static func profilePhotoFields(_ data: [String: Any]) -> [String: String] {
+        let avatar = data["avatarURL"] as? String
+        let banner = data["bannerURL"] as? String
+        return [
+            "avatarURL": CloudinaryService.imageURL(avatar) == nil ? "" : (avatar ?? ""),
+            "bannerURL": CloudinaryService.imageURL(banner) == nil ? "" : (banner ?? "")
+        ]
     }
 
     func saveProfile(_ profile: UserProfileModel, avatarURL: String?, bannerURL: String?) async throws {
@@ -34,10 +67,17 @@ final class ProfileAndTournamentService {
         if let bannerURL { fields["bannerURL"] = bannerURL }
         let user = db.collection("users").document(uid)
         let card = db.collection("spawnePlayersPublic").document(uid)
+        let media = db.collection("playerProfilePhotos").document(uid)
+        let changesPhoto = avatarURL != nil || bannerURL != nil
         let isPrivate = profile.isPrivate
         _ = try await db.runTransaction { [fields] transaction, errorPointer in
             do {
                 let shared = try transaction.getDocument(card).data()
+                if changesPhoto {
+                    let previous = try transaction.getDocument(user).data() ?? [:]
+                    let photos = Self.profilePhotoFields(previous.merging(fields) { _, new in new })
+                    transaction.setData(photos, forDocument: media)
+                }
                 transaction.setData(fields, forDocument: user, merge: true)
                 if let shared {
                     if isPrivate {
@@ -237,7 +277,8 @@ final class ProfileAndTournamentService {
         scheduledAt: Date,
         prize: String,
         maxTeams: Int,
-        bracketNotes: String
+        bracketNotes: String,
+        coverURL: String?
     ) async throws -> TournamentModel {
         let uid = try await AuthService.shared.signInIfNeeded()
         guard try await AuthService.shared.tournamentAccess().canHost else { throw TournamentError.hostRequired }
@@ -246,7 +287,7 @@ final class ProfileAndTournamentService {
             throw TournamentError.invalidTitle
         }
         let document = db.collection("tournaments").document()
-        let data: [String: Any] = [
+        var data: [String: Any] = [
             "title": title,
             "gameTitle": game,
             "mode": mode,
@@ -259,6 +300,7 @@ final class ProfileAndTournamentService {
             "status": "Upcoming",
             "createdBy": uid
         ]
+        if let coverURL { data["coverURL"] = coverURL }
         guard let tournament = TournamentModel(id: document.documentID, data: data) else {
             throw TournamentError.invalidTitle
         }
@@ -267,7 +309,7 @@ final class ProfileAndTournamentService {
     }
 
     func editTournament(_ id: String, title: String, game: String, mode: String, scheduledAt: Date,
-                        prize: String, maxTeams: Int, bracketNotes: String) async throws -> TournamentModel {
+                        prize: String, maxTeams: Int, bracketNotes: String, coverURL: String?) async throws -> TournamentModel {
         let uid = try await AuthService.shared.signInIfNeeded()
         let access = try await AuthService.shared.tournamentAccess()
         guard access.canHost || access.isAdmin else { throw TournamentError.hostRequired }
@@ -290,8 +332,15 @@ final class ProfileAndTournamentService {
                     throw TournamentError.bracketLocked
                 }
                 guard maxTeams >= event.registeredUserIds.count else { throw TournamentError.capacityBelowEntries }
-                transaction.updateData(fields, forDocument: document)
-                return TournamentModel(id: id, data: data.merging(fields) { _, new in new })
+                var updates = fields
+                if let coverURL {
+                    guard access.canHost, event.createdBy == uid else { throw TournamentError.hostRequired }
+                    updates["coverURL"] = coverURL.isEmpty ? FieldValue.delete() : coverURL as Any
+                }
+                transaction.updateData(updates, forDocument: document)
+                var saved = data.merging(fields) { _, new in new }
+                if let coverURL { saved["coverURL"] = coverURL.isEmpty ? nil : coverURL }
+                return TournamentModel(id: id, data: saved)
             } catch {
                 errorPointer?.pointee = error as NSError
                 return nil

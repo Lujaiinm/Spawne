@@ -7,7 +7,7 @@ match /tournaments/{tournamentId} {
     let fields = ['title', 'gameTitle', 'mode', 'scheduleText', 'prizeOrXP',
       'maxTeams', 'bracketNotes', 'registeredUserIds', 'status', 'createdBy'];
     return request.auth.token.get('tournamentHost', false) == true
-      && event.keys().hasAll(fields) && event.keys().hasOnly(fields.concat(['scheduledAt']))
+      && event.keys().hasAll(fields) && event.keys().hasOnly(fields.concat(['scheduledAt', 'coverURL']))
       && event.createdBy == request.auth.uid
       && validDetails(event) && event.status == 'Upcoming'
       && event.maxTeams is int && event.maxTeams >= 2 && event.maxTeams <= 160
@@ -55,6 +55,8 @@ match /tournaments/{tournamentId} {
       && event.gameTitle is string && event.gameTitle.size() > 0 && event.gameTitle.size() <= 60
       && event.scheduleText is string && event.scheduleText.size() > 0 && event.scheduleText.size() <= 120
       && (!event.keys().hasAny(['scheduledAt']) || event.scheduledAt is timestamp)
+      && (!event.keys().hasAny(['coverURL']) || (event.coverURL is string && event.coverURL.size() <= 2048
+        && event.coverURL.matches('https://res[.]cloudinary[.]com/yrd9kv1p/image/upload/.+')))
       && event.mode is string && event.mode.size() <= 80
       && event.prizeOrXP is string && event.prizeOrXP.size() <= 100
       && event.bracketNotes is string && event.bracketNotes.size() <= 2000;
@@ -66,8 +68,9 @@ match /tournaments/{tournamentId} {
       && resource.data.get('status', 'Upcoming').lower() != 'cancelled'
       && resource.data.get('bracketEntrants', []).size() == 0
       && after.diff(resource.data).affectedKeys().hasOnly([
-        'title', 'gameTitle', 'mode', 'scheduleText', 'scheduledAt', 'prizeOrXP', 'maxTeams', 'bracketNotes'
+        'title', 'gameTitle', 'mode', 'scheduleText', 'scheduledAt', 'prizeOrXP', 'maxTeams', 'bracketNotes', 'coverURL'
       ])
+      && (after.get('coverURL', '') == resource.data.get('coverURL', '') || ownsTournament())
       && (!resource.data.keys().hasAny(['scheduledAt']) || after.keys().hasAny(['scheduledAt']))
       && validDetails(after)
       && after.maxTeams is int && after.maxTeams >= 2 && after.maxTeams <= 160

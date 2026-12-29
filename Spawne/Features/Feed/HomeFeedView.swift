@@ -809,9 +809,7 @@ struct HomeFeedView: View {
         do {
             _ = try await AuthService.shared.signInIfNeeded()
             for try await events in ProfileAndTournamentService.shared.observeTournaments() {
-                let openEvents = events.filter { $0.acceptsRegistration }
-                featuredTournament = openEvents.first { ($0.scheduledAt ?? .distantPast) >= Date() }
-                    ?? openEvents.first { $0.scheduledAt == nil }
+                featuredTournament = TournamentModel.featured(in: events)
                 tournamentsLoaded = true
             }
         } catch {
@@ -832,6 +830,13 @@ struct HomeFeedView: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
+
+                if let cover = CloudinaryService.imageURL(featuredTournament?.coverURL) {
+                    ProfilePhoto(url: cover.absoluteString) { Color.clear }
+                        .accessibilityHidden(true)
+                    LinearGradient(colors: [.black.opacity(0.78), .black.opacity(0.22)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
 
                 Circle()
                     .fill(PT.theme.secondaryAccentColor.opacity(0.10))

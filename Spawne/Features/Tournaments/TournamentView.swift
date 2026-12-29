@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -27,6 +28,14 @@ struct TournamentView: View {
     @State private var leftScore = ""
     @State private var rightScore = ""
 
+    private var screenTitle: String {
+        guard staffTools else { return "Tournaments" }
+        if canHost && isAdmin { return "Host & Admin tools" }
+        if canHost { return "Game Host tools" }
+        if isAdmin { return "Admin tools" }
+        return "Tournament tools"
+    }
+
     private var tournament: TournamentModel? {
         tournaments.first { $0.id == selectedID }
     }
@@ -40,14 +49,18 @@ struct TournamentView: View {
         ZStack {
             PTBackground()
             VStack(spacing: 0) {
-                PTHeader(caption: "Weekly tournaments", title: staffTools ? "Host & Admin" : "Tournaments") {
+                PTHeader(caption: "Weekly tournaments", title: screenTitle) {
                     dismiss()
                 }
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                         if staffTools && accessChecked {
-                            if canHost { Label("Game Host", systemImage: "flag") }
-                            if isAdmin { Label("Admin", systemImage: "person.badge.key") }
+                            if canHost {
+                                Label("Create tournaments and manage the ones you host.", systemImage: "flag")
+                            }
+                            if isAdmin {
+                                Label("Manage registration, publish brackets, and record scores.", systemImage: "person.badge.key")
+                            }
                             if !canHost && !isAdmin { Label("Player", systemImage: "person.crop.circle") }
                             LabeledContent("Signed in as", value: AuthService.shared.currentEmail ?? "Guest")
                                 .font(.footnote)
@@ -160,10 +173,10 @@ struct TournamentView: View {
             }
         }
         .sheet(item: $editingTournament) { event in
-            CreateTournamentView(editing: event)
+            CreateTournamentView(editing: event, allowsCover: canHost && event.createdBy == uid)
         }
         .sheet(isPresented: $showCreate) {
-            CreateTournamentView { created in selectedID = created.id }
+            CreateTournamentView(allowsCover: true) { created in selectedID = created.id }
         }
     }
 
@@ -208,8 +221,7 @@ struct TournamentView: View {
                     selectedID = event.id
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "trophy")
-                            .foregroundStyle(PT.accent)
+                        TournamentThumbnail(event: event)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(event.title).font(.subheadline.weight(.semibold)).foregroundStyle(PT.text)
                             Text([event.gameTitle, event.isCancelled ? "Cancelled" : event.scheduleLabel]
@@ -377,11 +389,12 @@ struct TournamentView: View {
     }
 
     // MARK: Hero
-    // Add your hero photo to Assets.xcassets with the name "gulfclash_hero".
-    // Until then a purple gradient is shown.
     private func hero(_ tournament: TournamentModel) -> some View {
         ZStack(alignment: .bottomLeading) {
-            Color.clear.overlay(heroBackground(for: tournament))
+            ProfilePhoto(url: CloudinaryService.imageURL(tournament.coverURL)?.absoluteString) {
+                heroBackground(for: tournament)
+            }
+            .accessibilityHidden(true)
             LinearGradient(
                 colors: [.clear, Color.black.opacity(0.75)],
                 startPoint: .center,
@@ -547,6 +560,19 @@ struct TournamentView: View {
     }
 }
 
+struct TournamentThumbnail: View {
+    let event: TournamentModel
+
+    var body: some View {
+        ProfilePhoto(url: CloudinaryService.imageURL(event.coverURL)?.absoluteString) {
+            PTIconTile(systemName: "trophy", tint: PT.accent, size: 48)
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(.rect(cornerRadius: 10))
+        .accessibilityHidden(true)
+    }
+}
+
 private struct CreateTournamentView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
@@ -560,11 +586,20 @@ private struct CreateTournamentView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
+    @State private var selectedCover: PhotosPickerItem?
+    @State private var coverData: Data?
+    @State private var coverPreview: UIImage?
+    @State private var uploadedCoverURL: String?
+    @State private var removeCover = false
+    @State private var isLoadingCover = false
+
     let editing: TournamentModel?
+    let allowsCover: Bool
     let onCreate: (TournamentModel) -> Void
 
-    init(editing: TournamentModel? = nil, onCreate: @escaping (TournamentModel) -> Void = { _ in }) {
+    init(editing: TournamentModel? = nil, allowsCover: Bool, onCreate: @escaping (TournamentModel) -> Void = { _ in }) {
         self.editing = editing
+        self.allowsCover = allowsCover
         self.onCreate = onCreate
         if let editing {
             _title = State(initialValue: editing.title)
@@ -584,6 +619,7 @@ private struct CreateTournamentView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if allowsCover { coverSection }
                 Section {
                     TextField("Tournament title", text: $title)
                     TextField("Game", text: $game)
@@ -640,10 +676,64 @@ private struct CreateTournamentView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isSaving ? "Saving…" : (editing == nil ? "Create" : "Save")) { Task { await save() } }
-                        .disabled(isSaving || !canCreate)
+                        .disabled(isSaving || isLoadingCover || !canCreate)
                 }
             }
             .interactiveDismissDisabled(isSaving)
+            .task(id: selectedCover) { await loadCover() }
+        }
+    }
+
+    private var coverSection: some View {
+        Section("Cover photo") {
+            if coverPreview != nil || (!removeCover && editing?.coverURL != nil) {
+                Color.clear.overlay {
+                    if let coverPreview {
+                        Image(uiImage: coverPreview).resizable().scaledToFill()
+                    } else {
+                        ProfilePhoto(url: CloudinaryService.imageURL(editing?.coverURL)?.absoluteString) {
+                            PTIconTile(systemName: "photo", tint: PT.accent)
+                        }
+                    }
+                }
+                .frame(height: 128)
+                .clipShape(.rect(cornerRadius: 12))
+                Button("Remove cover photo", role: .destructive) {
+                    selectedCover = nil
+                    coverData = nil
+                    coverPreview = nil
+                    uploadedCoverURL = nil
+                    removeCover = true
+                }
+            }
+            PhotosPicker(selection: $selectedCover, matching: .images) {
+                Label(coverPreview != nil || (!removeCover && editing?.coverURL != nil)
+                      ? "Change cover photo" : "Choose cover photo", systemImage: "photo")
+            }
+            if isLoadingCover { ProgressView("Preparing photo…") }
+        }
+    }
+
+    private func loadCover() async {
+        guard let item = selectedCover else {
+            isLoadingCover = false
+            return
+        }
+        isLoadingCover = true
+        errorMessage = nil
+        defer { if selectedCover == item { isLoadingCover = false } }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self), let preview = UIImage(data: data) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            guard !Task.isCancelled, selectedCover == item else { return }
+            coverPreview = preview
+            coverData = data
+            uploadedCoverURL = nil
+            removeCover = false
+        } catch {
+            guard !Task.isCancelled, selectedCover == item else { return }
+            errorMessage = "Couldn’t open that photo. Choose another image."
         }
     }
 
@@ -663,15 +753,20 @@ private struct CreateTournamentView: View {
             let service = ProfileAndTournamentService.shared
             let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanGame = game.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let coverData, uploadedCoverURL == nil {
+                uploadedCoverURL = try await CloudinaryService.shared.uploadTournamentCover(coverData)
+            }
             let saved: TournamentModel
             if let editing {
                 saved = try await service.editTournament(editing.id, title: cleanTitle, game: cleanGame, mode: mode,
                                                          scheduledAt: scheduledAt, prize: prize,
-                                                         maxTeams: maxTeams, bracketNotes: bracketNotes)
+                                                         maxTeams: maxTeams, bracketNotes: bracketNotes,
+                                                         coverURL: removeCover && editing.coverURL != nil ? "" : uploadedCoverURL)
             } else {
                 saved = try await service.createTournament(title: cleanTitle, game: cleanGame, mode: mode,
                                                            scheduledAt: scheduledAt, prize: prize,
-                                                           maxTeams: maxTeams, bracketNotes: bracketNotes)
+                                                           maxTeams: maxTeams, bracketNotes: bracketNotes,
+                                                           coverURL: uploadedCoverURL)
             }
             onCreate(saved)
             dismiss()

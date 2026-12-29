@@ -7,7 +7,15 @@ final class CloudinaryService {
 
     static let shared = CloudinaryService()
 
-    private let cloudName = "yrd9kv1p"
+    private nonisolated static let cloudName = "yrd9kv1p"
+
+    nonisolated static func imageURL(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 2048,
+              let url = URL(string: value), url.scheme == "https", url.host == "res.cloudinary.com",
+              url.user == nil, url.password == nil, url.port == nil,
+              url.path.hasPrefix("/\(cloudName)/image/upload/") else { return nil }
+        return url
+    }
     private let uploadPreset = "spawne_unsigned"
 
     // Maximum video file size: 100 MB.
@@ -18,9 +26,16 @@ final class CloudinaryService {
     // MARK: - Profile Image
 
     func uploadProfileImage(_ data: Data) async throws -> String {
+        try await uploadPhoto(data, fileName: "profile.jpg")
+    }
 
+    func uploadTournamentCover(_ data: Data) async throws -> String {
+        try await uploadPhoto(data, fileName: "tournament-cover.jpg")
+    }
+
+    private func uploadPhoto(_ data: Data, fileName: String) async throws -> String {
         guard
-            cloudName != "YOUR_CLOUD_NAME",
+            Self.cloudName != "YOUR_CLOUD_NAME",
             uploadPreset != "YOUR_UNSIGNED_PRESET",
             let image = UIImage(data: data),
             let jpeg = image.jpegData(compressionQuality: 0.8)
@@ -35,7 +50,7 @@ final class CloudinaryService {
         return try await upload(
             data: jpeg,
             resourceType: "image",
-            fileName: "profile.jpg",
+            fileName: fileName,
             mimeType: "image/jpeg"
         )
     }
@@ -281,14 +296,14 @@ final class CloudinaryService {
     private func makeUploadURL(resourceType: String) -> URL? {
 
         guard
-            cloudName != "YOUR_CLOUD_NAME",
+            Self.cloudName != "YOUR_CLOUD_NAME",
             uploadPreset != "YOUR_UNSIGNED_PRESET"
         else {
             return nil
         }
 
         return URL(
-            string: "https://api.cloudinary.com/v1_1/\(cloudName)/\(resourceType)/upload"
+            string: "https://api.cloudinary.com/v1_1/\(Self.cloudName)/\(resourceType)/upload"
         )
     }
 

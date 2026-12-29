@@ -15,7 +15,8 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showAccount = false
     @State private var showGuardian = false
-    @State private var showsStaffTools = false
+    @State private var canHostTournaments = false
+    @State private var canAdministerTournaments = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
@@ -492,7 +493,7 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                if showsStaffTools {
+                if canHostTournaments || canAdministerTournaments {
                     divider
 
                     NavigationLink {
@@ -501,8 +502,8 @@ struct ProfileView: View {
                         overviewRow(
                             "gearshape",
                             Color(red: 0.30, green: 0.80, blue: 0.90),
-                            "Host & Admin tools",
-                            "Create events and manage registration"
+                            staffTitle,
+                            canAdministerTournaments ? "Manage registration and brackets" : "Create and edit your tournaments"
                         )
                     }
                     .buttonStyle(.plain)
@@ -512,15 +513,22 @@ struct ProfileView: View {
         }
     }
 
+    private var staffTitle: String {
+        if canHostTournaments && canAdministerTournaments { return "Host & Admin tools" }
+        return canAdministerTournaments ? "Admin tools" : "Game Host tools"
+    }
+
     private func refreshStaffTools() async {
         let auth = AuthService.shared
         guard let uid = auth.currentUserId, auth.currentEmail != nil, !auth.isGuest else {
-            showsStaffTools = false
+            canHostTournaments = false
+            canAdministerTournaments = false
             return
         }
         let access = try? await auth.tournamentAccess(refresh: true)
         guard !Task.isCancelled, auth.currentUserId == uid else { return }
-        showsStaffTools = access?.canHost == true || access?.isAdmin == true
+        canHostTournaments = access?.canHost == true
+        canAdministerTournaments = access?.isAdmin == true
     }
 
     private var divider: some View {
@@ -1327,7 +1335,7 @@ struct EditProfileView: View {
 
 // MARK: - Profile Photo
 
-private struct ProfilePhoto<Placeholder: View>: View {
+struct ProfilePhoto<Placeholder: View>: View {
     let url: String?
 
     @ViewBuilder let placeholder: () -> Placeholder

@@ -26,6 +26,8 @@ struct PublicPlayerProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var player: FriendPlayer?
+    @State private var avatarURL: String?
+    @State private var bannerURL: String?
     @State private var wishlistPreview: DiscoverView.Game?
     @State private var checkingProfile = true
     @State private var loadError = false
@@ -38,7 +40,16 @@ struct PublicPlayerProfileView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     if let player {
                         VStack(alignment: .leading, spacing: 6) {
-                            PTAvatar(size: 64)
+                            if let bannerURL {
+                                ProfilePhoto(url: bannerURL) { PT.card }
+                                    .frame(height: 112)
+                                    .clipShape(.rect(cornerRadius: 14))
+                                    .accessibilityHidden(true)
+                            }
+                            ProfilePhoto(url: avatarURL) { PTAvatar(size: 64) }
+                                .frame(width: 64, height: 64)
+                                .clipShape(Circle())
+                                .accessibilityHidden(true)
                             Text(player.name).font(.title.bold())
                             if !player.handle.isEmpty {
                                 Text(player.handle).foregroundStyle(PT.textSecondary)
@@ -54,7 +65,7 @@ struct PublicPlayerProfileView: View {
                                 PublicWishlistView(player: player)
                             } label: {
                                 HStack(spacing: 12) {
-                                    PTIconTile(systemName: "bookmark.heart", tint: PT.accent)
+                                    WishlistCover(game: wishlistPreview)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("Wishlist").font(.headline)
                                         Text(wishlistPreview.name)
@@ -104,6 +115,8 @@ struct PublicPlayerProfileView: View {
         let id = UUID()
         loadID = id
         wishlistPreview = nil
+        avatarURL = nil
+        bannerURL = nil
         loadError = false
         wishlistError = false
         checkingProfile = true
@@ -121,6 +134,8 @@ struct PublicPlayerProfileView: View {
                                   handle: data["handle"] as? String ?? "",
                                   activity: data["activity"] as? String ?? "",
                                   isPlaying: data["isPlaying"] as? Bool ?? false)
+            async let photoSnapshot = try? Firestore.firestore()
+                .collection("playerProfilePhotos").document(playerID).getDocument(source: .server)
             do {
                 let preview = try await GameLibraryService.shared.publicWishlist(for: playerID, previewOnly: true)
                 guard loadID == id, !Task.isCancelled, AuthService.shared.currentUserId == viewerID else { return }
@@ -128,6 +143,10 @@ struct PublicPlayerProfileView: View {
             } catch {
                 if loadID == id, !Task.isCancelled { wishlistError = true }
             }
+            let photos = await photoSnapshot?.data()
+            guard loadID == id, !Task.isCancelled, AuthService.shared.currentUserId == viewerID else { return }
+            avatarURL = CloudinaryService.imageURL(photos?["avatarURL"] as? String)?.absoluteString
+            bannerURL = CloudinaryService.imageURL(photos?["bannerURL"] as? String)?.absoluteString
         } catch {
             guard loadID == id, !Task.isCancelled else { return }
             player = nil
@@ -160,7 +179,7 @@ private struct PublicWishlistView: View {
                 } else {
                     ForEach(games) { game in
                         HStack(spacing: 12) {
-                            PTIconTile(systemName: "gamecontroller", tint: PT.accent)
+                            WishlistCover(game: game)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(game.name).font(.headline)
                                 if !game.genre.isEmpty {
@@ -204,5 +223,25 @@ private struct PublicWishlistView: View {
         } catch {
             if loadID == id, !Task.isCancelled { loadFailed = true }
         }
+    }
+}
+
+private struct WishlistCover: View {
+    let game: DiscoverView.Game
+
+    private var imageURL: String? {
+        guard let url = URL(string: game.imageURL), url.scheme == "https", url.host == "media.rawg.io" else {
+            return nil
+        }
+        return url.absoluteString
+    }
+
+    var body: some View {
+        ProfilePhoto(url: imageURL) {
+            PTIconTile(systemName: "gamecontroller", tint: PT.accent, size: 48)
+        }
+        .frame(width: 48, height: 48)
+        .clipShape(.rect(cornerRadius: 10))
+        .accessibilityHidden(true)
     }
 }

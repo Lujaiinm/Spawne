@@ -8,6 +8,7 @@ nonisolated struct TournamentModel: Identifiable, Sendable {
     let mode: String
     let scheduleText: String
     let scheduledAt: Date?
+    let coverURL: String?
     let prizeOrXP: String
     let maxTeams: Int
     var registeredUserIds: [String]
@@ -25,6 +26,7 @@ nonisolated struct TournamentModel: Identifiable, Sendable {
         mode = data["mode"] as? String ?? ""
         scheduleText = data["scheduleText"] as? String ?? ""
         scheduledAt = (data["scheduledAt"] as? Timestamp)?.dateValue()
+        coverURL = data["coverURL"] as? String
         prizeOrXP = data["prizeOrXP"] as? String ?? ""
         maxTeams = data["maxTeams"] as? Int ?? (id == "gulf_clash" ? 160 : 32)
         registeredUserIds = data["registeredUserIds"] as? [String] ?? []
@@ -47,6 +49,12 @@ nonisolated struct TournamentModel: Identifiable, Sendable {
 
     var scheduleLabel: String {
         scheduledAt.map(Self.scheduleLabel(for:)) ?? (scheduleText.isEmpty ? "Time to be announced" : scheduleText)
+    }
+
+    static func featured(in events: [Self], at now: Date = .now) -> Self? {
+        let open = events.filter(\.acceptsRegistration)
+        return open.first { ($0.scheduledAt ?? .distantPast) >= now }
+            ?? open.first { $0.scheduledAt == nil }
     }
 
     var isCancelled: Bool { status.lowercased() == "cancelled" }
