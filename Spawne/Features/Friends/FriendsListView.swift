@@ -26,6 +26,7 @@ struct FriendsListView: View {
     @Environment(\.dynamicTypeSize) private var actionSize
     private typealias Player = FriendPlayer
     @StateObject private var social = FriendsService()
+    @State private var profilePlayer: Player?
     @State private var chatFriend: Player?
     @State private var lobbyFriend: Player?
     @State private var removal: Removal?
@@ -145,9 +146,16 @@ struct FriendsListView: View {
                     if results.isEmpty {
                         emptyState
                     } else if filter == .friends {
-                        section("Playing", players: results.filter(\.isPlaying))
-                        // A non-playing public card is not proof of online presence.
-                        section("Other friends", players: results.filter { !$0.isPlaying })
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let playing = results.filter {
+                                social.presenceByID[$0.id]?.displayStatus(at: context.date) == .inGame
+                            }
+                            let playingIDs = Set(playing.map(\.id))
+                            VStack(alignment: .leading, spacing: 8) {
+                                section("Playing", players: playing)
+                                section("Other friends", players: results.filter { !playingIDs.contains($0.id) })
+                            }
+                        }
                     } else {
                         ForEach(results) { player in playerRow(player) }
                     }
@@ -157,6 +165,9 @@ struct FriendsListView: View {
         }
         .onAppear { social.start(); follow.start() }
         .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
+        .sheet(item: $profilePlayer) { player in
+            PublicPlayerProfileView(player: player)
+        }
         .fullScreenCover(item: $chatFriend) { friend in
             FriendConversation(friend: friend)
         }
@@ -313,11 +324,23 @@ struct FriendsListView: View {
                     .overlay { Text(String(player.name.prefix(1))).font(.subheadline.bold()) }
                     .frame(width: 42, height: 42).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(player.name).font(.subheadline.bold())
+                    Button {
+                        profilePlayer = player
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(player.name).font(.subheadline.bold())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(PT.textSecondary)
+                        }
+                        .foregroundStyle(PT.text)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(player.name)’s profile")
                     Text(player.handle.isEmpty || player.handle.hasPrefix("@") ? player.handle : "@" + player.handle)
                         .font(.footnote).foregroundStyle(PT.text.opacity(0.82))
                     if !player.handle.isEmpty {
-                        SharedActivityLabel(userID: player.id, legacyActivity: player.activity)
+                        PresenceStatusText(presence: social.presenceByID[player.id])
                     }
                     if follow.isReady, let status = followStatus(for: player) {
                         Text(status)

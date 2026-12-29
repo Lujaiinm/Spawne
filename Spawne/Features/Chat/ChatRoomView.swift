@@ -16,7 +16,7 @@ struct ChatRoomView: View {
     @State private var showInvite = false
     @State private var inviteError: String?
     @State private var showMembers = false
-    @State private var activity: PlayerActivityStatus?
+    @State private var activity: PlayerPresence?
     @State private var reloadID = UUID()
     @State private var loadError: String?
     @State private var errorMessage = ""
@@ -335,7 +335,10 @@ struct ChatRoomView: View {
             if chat.isGroup {
                 GroupAvatar(members: chat.members(excluding: userId), size: 48)
             } else {
-                ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: activity, size: 48, ring: 3)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title),
+                               presence: activity?.displayStatus(at: context.date), size: 48, ring: 3)
+                }
             }
 
             VStack(alignment: .leading, spacing: 2) {
@@ -349,8 +352,8 @@ struct ChatRoomView: View {
                         .foregroundStyle(PT.highlight)
                         .frame(minHeight: 44, alignment: .topLeading)
                         .accessibilityHint("Shows the group member list")
-                } else if let peerID {
-                    SharedActivityLabel(userID: peerID, legacyActivity: activity?.rawValue ?? "")
+                } else if peerID != nil {
+                    PresenceStatusText(presence: activity)
                 }
             }
 
@@ -511,14 +514,9 @@ struct ChatRoomView: View {
 
 private struct ChatActivityLabel: View {
     let userID: String
-    @State private var activity: PlayerActivityStatus?
 
     var body: some View {
-        SharedActivityLabel(userID: userID, legacyActivity: activity?.rawValue ?? "")
-            .task(id: userID) {
-                activity = nil
-                for await latest in ChatService.shared.sharedActivity(for: userID) { activity = latest }
-            }
+        SharedActivityLabel(userID: userID)
     }
 }
 

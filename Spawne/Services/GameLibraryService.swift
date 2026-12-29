@@ -114,15 +114,40 @@ final class GameLibraryService {
             .document(uid)
             .getDocument()
 
-        let visibility = document.data()?["wishlistVisibility"] as? String
+        let visibility = document.data()?["wishlistVisibility"] as? String ?? "private"
+        return ["private", "friends", "followers", "public"].contains(visibility) ? visibility : "private"
+    }
 
-        return ["private", "friends", "followers"]
-            .contains(visibility ?? "") ? visibility! : "private"
+    /// Returns nil when this player has no wishlist visible to the viewer.
+    func publicWishlist(for ownerID: String, previewOnly: Bool = false) async throws -> [DiscoverView.Game]? {
+        let viewer = try await AuthService.shared.signInIfNeeded()
+        guard viewer != ownerID else { return nil }
+        let pageSize = previewOnly ? 1 : 50
+        let query = database.collection("games")
+            .whereField("userId", isEqualTo: ownerID)
+            .whereField("collection", isEqualTo: "wishlist")
+            .limit(to: pageSize)
+        var games: [DiscoverView.Game] = []
+        var cursor: DocumentSnapshot?
+        do {
+            repeat {
+                let page = cursor.map { query.start(afterDocument: $0) } ?? query
+                let snapshot = try await page.getDocuments(source: .server)
+                try Task.checkCancellation()
+                guard AuthService.shared.currentUserId == viewer else { throw CancellationError() }
+                games.append(contentsOf: DiscoverView.Game.fromLibrarySnapshot(snapshot))
+                cursor = !previewOnly && snapshot.documents.count == pageSize ? snapshot.documents.last : nil
+            } while cursor != nil
+        } catch let error as NSError where error.domain == FirestoreErrorDomain
+            && error.code == FirestoreErrorCode.Code.permissionDenied.rawValue {
+            return nil
+        }
+        return games.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     func updateWishlistVisibility(_ visibility: String) async throws {
 
-        guard ["private", "friends", "followers"].contains(visibility) else {
+        guard ["private", "friends", "followers", "public"].contains(visibility) else {
             throw GameLibraryError.unauthorized
         }
 

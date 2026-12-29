@@ -15,11 +15,16 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showAccount = false
     @State private var showGuardian = false
+    @State private var showsStaffTools = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
     @State private var libraryListener: ListenerRegistration?
     @State private var librarySession = UUID()
-    @State private var activityStatus: PlayerActivityStatus = .online
+    @State private var activityStatus: PlayerActivityStatus = .offline
+    @State private var activityPresence: PlayerPresence?
+    @State private var activityListener: ListenerRegistration?
+    @State private var activitySession = UUID()
     @State private var activityExpiresAt: Date?
 
     // Screen-Time Guardian
@@ -101,21 +106,27 @@ struct ProfileView: View {
             .task {
                 await loadProfile()
             }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await refreshStaffTools() }
+            }
             .task {
                 await loadProfileSettings()
             }
             .task {
                 await observeLibrary()
             }
-            .task(id: activityExpiresAt) {
-                guard let expiry = activityExpiresAt else { return }
-                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
-                catch { return }
-                activityStatus = .offline
-                activityExpiresAt = nil
+            .task {
+                await observeActivity()
+                while !Task.isCancelled {
+                    if let activityPresence { activityStatus = activityPresence.effectiveStatus }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                }
             }
             .onDisappear {
                 guardianSaveTask?.cancel()
+                activitySession = UUID()
+                activityListener?.remove()
+                activityListener = nil
 
                 librarySession = UUID()
                 libraryListener?.remove()
@@ -157,9 +168,6 @@ struct ProfileView: View {
 
             let data = document.data() ?? [:]
 
-            let presence = PlayerPresence(profile: data)
-            activityStatus = presence.effectiveStatus
-            activityExpiresAt = presence.expiresAt
 
             if let savedLimit = data["dailyScreenTimeLimit"] as? Double {
                 dailyLimit = min(max(savedLimit, 1), 8)
@@ -179,6 +187,30 @@ struct ProfileView: View {
                 "Error loading profile settings: \(error.localizedDescription)"
             )
         }
+    }
+
+    @MainActor
+    private func observeActivity() async {
+        activityListener?.remove()
+        activityPresence = nil
+        activityStatus = .offline
+        activityExpiresAt = nil
+        let token = UUID()
+        activitySession = token
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            guard !Task.isCancelled, activitySession == token else { return }
+            activityListener = Firestore.firestore().collection("users").document(uid)
+                .addSnapshotListener { snapshot, error in
+                    let presence = snapshot.flatMap { $0.data() }.map { PlayerPresence(profile: $0) }
+                    Task { @MainActor in
+                        guard activitySession == token, AuthService.shared.currentUserId == uid else { return }
+                        activityPresence = error == nil ? presence : nil
+                        activityStatus = activityPresence?.effectiveStatus ?? .offline
+                        activityExpiresAt = activityPresence?.expiresAt
+                    }
+                }
+        } catch { print("Unable to observe activity: \(error.localizedDescription)") }
     }
 
     // MARK: - Schedule Guardian Save
@@ -273,11 +305,11 @@ struct ProfileView: View {
                 } label: {
                     Text("Edit profile")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
                         .background(
-                            Capsule().fill(Color.white.opacity(0.06))
+                            Capsule().fill(PT.text.opacity(0.06))
                         )
                         .overlay {
                             Capsule().stroke(PT.stroke, lineWidth: 1)
@@ -297,7 +329,7 @@ struct ProfileView: View {
                         : profile.displayName
                     )
                     .font(.system(size: 28, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
@@ -315,8 +347,14 @@ struct ProfileView: View {
                         .foregroundColor(PT.textSecondary)
                 }
 
-                StatusBadgeView(status: activityStatus)
-                    .padding(.top, 2)
+                if activityPresence != nil {
+                    StatusBadgeView(status: activityStatus)
+                        .padding(.top, 2)
+                } else {
+                    Text("Checking activity…")
+                        .font(.caption)
+                        .foregroundStyle(PT.textSecondary)
+                }
 
                 if profile.bio.isEmpty {
                     Button {
@@ -336,7 +374,7 @@ struct ProfileView: View {
                 } else {
                     Text(profile.bio)
                         .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.85))
+                        .foregroundColor(PT.text.opacity(0.85))
                         .padding(.top, 4)
                 }
             }
@@ -352,7 +390,7 @@ struct ProfileView: View {
                         ) { badge in
                             Label(badge, systemImage: "medal")
                                 .font(.caption)
-                                .foregroundStyle(profile.theme.tint)
+                                .foregroundStyle(PT.adaptive(profile.theme.tint, light: PT.text))
                         }
                     }
                 }
@@ -380,7 +418,7 @@ struct ProfileView: View {
                     cornerRadius: 16,
                     style: .continuous
                 )
-                .fill(Color.white.opacity(0.03))
+                .fill(PT.text.opacity(0.03))
             )
             .overlay(
                 RoundedRectangle(
@@ -397,7 +435,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Player overview")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
 
             VStack(spacing: 0) {
                 NavigationLink {
@@ -442,7 +480,7 @@ struct ProfileView: View {
                             blue: 212/255
                         ),
                         "Activity status",
-                        activityStatus.rawValue
+                        activityPresence == nil ? "Checking…" : activityStatus.rawValue
                     )
                 }
                 .buttonStyle(.plain)
@@ -461,22 +499,35 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                divider
+                if showsStaffTools {
+                    divider
 
-                NavigationLink {
-                    TournamentView(staffTools: true)
-                } label: {
-                    overviewRow(
-                        "gearshape",
-                        Color(red: 0.30, green: 0.80, blue: 0.90),
-                        "Host & Admin tools",
-                        "Create events and manage registration"
-                    )
+                    NavigationLink {
+                        TournamentView(staffTools: true)
+                    } label: {
+                        overviewRow(
+                            "gearshape",
+                            Color(red: 0.30, green: 0.80, blue: 0.90),
+                            "Host & Admin tools",
+                            "Create events and manage registration"
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .ptCard(radius: 20)
         }
+    }
+
+    private func refreshStaffTools() async {
+        let auth = AuthService.shared
+        guard let uid = auth.currentUserId, auth.currentEmail != nil, !auth.isGuest else {
+            showsStaffTools = false
+            return
+        }
+        let access = try? await auth.tournamentAccess(refresh: true)
+        guard !Task.isCancelled, auth.currentUserId == uid else { return }
+        showsStaffTools = access?.canHost == true || access?.isAdmin == true
     }
 
     private var divider: some View {
@@ -492,12 +543,12 @@ struct ProfileView: View {
         _ subtitle: String
     ) -> some View {
         HStack(spacing: 14) {
-            PTIconTile(systemName: icon, tint: tint)
+            PTIconTile(systemName: icon, tint: PT.adaptive(tint, light: tint.mix(with: .black, by: 0.45)))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Text(subtitle)
                     .font(.system(size: 11))
@@ -526,7 +577,7 @@ struct ProfileView: View {
 
                 Text("Screen-Time Guardian")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Spacer()
 
@@ -550,7 +601,7 @@ struct ProfileView: View {
                 HStack {
                     Text("Today's Usage")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Spacer()
 
@@ -563,7 +614,7 @@ struct ProfileView: View {
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.white.opacity(0.08))
+                            .fill(PT.text.opacity(0.08))
 
                         Capsule()
                             .fill(
@@ -587,7 +638,7 @@ struct ProfileView: View {
 
                         Text(screenTime.formattedLimit)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(PT.text)
                     }
 
                     Spacer()
@@ -610,7 +661,7 @@ struct ProfileView: View {
             .padding(14)
             .background(
                 RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.white.opacity(0.035))
+                    .fill(PT.text.opacity(0.035))
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
@@ -624,7 +675,7 @@ struct ProfileView: View {
 
                     Text("You've reached your daily gaming limit. Consider taking a break.")
                         .font(.system(size: 12))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -638,7 +689,7 @@ struct ProfileView: View {
             HStack {
                 Text("Daily Screen-Time Limit")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Spacer()
 
@@ -670,7 +721,7 @@ struct ProfileView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Enable Guardian")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(PT.text)
 
                     Text("Enable your screen-time settings.")
                         .font(.system(size: 11))
@@ -752,9 +803,7 @@ struct ProfileView: View {
                 for: uid
             ).addSnapshotListener { snapshot, error in
 
-                let games = snapshot.map(
-                    DiscoverView.Game.fromLibrarySnapshot
-                )
+                let games = snapshot.map { DiscoverView.Game.ownedGames(from: $0) }
 
                 let message = error?.localizedDescription
 
@@ -784,7 +833,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Favorite games")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(PT.text)
 
             if libraryError != nil {
                 Text("Couldn’t load favorite games.")
@@ -1063,7 +1112,7 @@ struct EditProfileView: View {
                     systemImage: "camera"
                 )
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(PT.text)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 44)
                 .background(
@@ -1212,7 +1261,7 @@ struct EditProfileView: View {
                 TextEditor(text: $draft.bio)
                     .scrollContentBackground(.hidden)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(height: 92)
@@ -1260,7 +1309,7 @@ struct EditProfileView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Private profile")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(PT.text)
 
                 Text("Profile visibility preference")
                     .font(.system(size: 10))
@@ -1337,7 +1386,7 @@ struct PTField: View {
 
             TextField("", text: $text)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(PT.text)
                 .padding(.horizontal, 14)
                 .frame(height: 44)
                 .background(

@@ -1,5 +1,7 @@
 import Foundation
 import FirebaseFirestore
+import FirebaseAuth
+import UIKit
 
 @MainActor
 final class ProfileAndTournamentService {
@@ -94,87 +96,116 @@ final class ProfileAndTournamentService {
         return gamertag
     }
 
-    func synchronizeActivityStatus() async throws {
-        let uid = try await AuthService.shared.signInIfNeeded()
-        let user = db.collection("users").document(uid)
-        let card = db.collection("spawnePlayersPublic").document(uid)
-        _ = try await db.runTransaction { transaction, errorPointer in
-            do {
-                let fields = try transaction.getDocument(user).data() ?? [:]
-                guard fields["status"] != nil else { return nil }
-                let shared = try transaction.getDocument(card).data()
-                let publicStatus = PlayerPresence(profile: fields)
-                    .publicCardStatus(isPrivate: fields["isPrivate"] as? Bool == true)
-                Self.updatePublicActivity(publicStatus, on: card, current: shared, in: transaction)
-            } catch {
-                errorPointer?.pointee = error as NSError
+    // Start, renew or end the foreground presence lease for the authenticated account.
+    // Store a manual choice separately; a heartbeat must never reset a manual timer.
+    func updateActivitySession(userID: String, sessionID: String, startedAt: Date,
+                               start: Bool, active: Bool) async throws {
+        guard Auth.auth().currentUser?.uid == userID else { throw CancellationError() }
+        let owner = db.collection("users").document(userID)
+        let shared = db.collection("playerPresence").document(userID)
+        let card = db.collection("spawnePlayersPublic").document(userID)
+        _ = try await writePresenceWithFallback { publish in
+            guard Auth.auth().currentUser?.uid == userID else { throw CancellationError() }
+            _ = try await db.runTransaction { transaction, errorPointer in
+                do {
+                    let lease = Timestamp(date: active ? Date().addingTimeInterval(65) : Date())
+                    let data = try transaction.getDocument(owner).data() ?? [:]
+                    if start {
+                        // An older in-flight request must not overwrite a newer foreground session.
+                        if let later = (data["statusSessionStartedAt"] as? Timestamp)?.dateValue(),
+                           later > startedAt { return nil }
+                    } else {
+                        guard data["statusSessionID"] as? String == sessionID else { return nil }
+                    }
+                    let existing = PlayerPresence(profile: data)
+                    let manualExpiry: Any = existing.automatic
+                        ? NSNull() as Any
+                        : (existing.expiresAt.map { Timestamp(date: $0) as Any } ?? NSNull())
+                    let fields: [String: Any] = [
+                        "status": existing.chosenStatus.rawValue,
+                        "statusMessage": existing.message,
+                        "statusVisibility": existing.visibility.rawValue,
+                        "statusExpiresAt": manualExpiry,
+                        "statusSessionExpiresAt": lease
+                    ]
+                    var ownerFields = fields
+                    ownerFields["statusAutomatic"] = existing.automatic
+                    ownerFields["statusSessionID"] = sessionID
+                    ownerFields["statusSessionStartedAt"] = Timestamp(date: startedAt)
+                    let publicCard = try transaction.getDocument(card).data()
+                    transaction.setData(ownerFields, forDocument: owner, merge: true)
+                    if publish { transaction.setData(fields, forDocument: shared) }
+                    Self.clearPublicActivity(on: card, current: publicCard, in: transaction)
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                }
+                return nil
             }
-            return nil
         }
     }
 
-    // Returns false if the project can save preferences but cannot publish advanced status.
     func saveActivityStatus(
         _ selection: PlayerActivityStatus,
         message: String,
         visibility: ActivityVisibility,
-        durationMinutes: Int
+        durationMinutes: Int,
+        automatic: Bool = false
     ) async throws -> Bool {
         let uid = try await AuthService.shared.signInIfNeeded()
-        let minutes = [30, 60, 240].contains(durationMinutes) ? durationMinutes : 0
+        let minutes = !automatic && [30, 60, 240].contains(durationMinutes) ? durationMinutes : 0
         let expiresAt = minutes == 0 ? nil : Date().addingTimeInterval(Double(minutes) * 60)
-        let presence: [String: Any] = [
-            "status": selection.rawValue,
+        let owner = db.collection("users").document(uid)
+        let shared = db.collection("playerPresence").document(uid)
+        let card = db.collection("spawnePlayersPublic").document(uid)
+        let prefs: [String: Any] = [
+            "status": (automatic ? PlayerActivityStatus.online : selection).rawValue,
             "statusMessage": String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)),
             "statusVisibility": visibility.rawValue,
             "statusExpiresAt": expiresAt.map { Timestamp(date: $0) as Any } ?? NSNull()
         ]
-
-        do {
-            try await writeActivityStatus(presence, durationMinutes: minutes, userID: uid, publish: true)
-            return true
-        } catch let error as NSError
-            where error.domain == FirestoreErrorDomain
-                && error.code == FirestoreErrorCode.Code.permissionDenied.rawValue {
-            guard AuthService.shared.currentUserId == uid else { throw CancellationError() }
-            try await writeActivityStatus(presence, durationMinutes: minutes, userID: uid, publish: false)
-            return visibility == .nobody || (visibility == .everyone && minutes == 0 && message.isEmpty)
-        }
-    }
-
-    private func writeActivityStatus(
-        _ presence: [String: Any], durationMinutes: Int, userID: String, publish: Bool
-    ) async throws {
-        let user = db.collection("users").document(userID)
-        let card = db.collection("spawnePlayersPublic").document(userID)
-        let sharedPresence = db.collection("playerPresence").document(userID)
-        var ownerFields = presence
-        ownerFields["statusDurationMinutes"] = durationMinutes
-        ownerFields["statusUpdatedAt"] = FieldValue.serverTimestamp()
-
-        _ = try await db.runTransaction { [ownerFields] transaction, errorPointer in
-            do {
-                let profile = try transaction.getDocument(user).data() ?? [:]
-                let shared = try transaction.getDocument(card).data()
-                let publicStatus = PlayerPresence(profile: presence)
-                    .publicCardStatus(isPrivate: profile["isPrivate"] as? Bool == true)
-                transaction.setData(ownerFields, forDocument: user, merge: true)
-                if publish { transaction.setData(presence, forDocument: sharedPresence) }
-                Self.updatePublicActivity(publicStatus, on: card, current: shared, in: transaction)
-            } catch {
-                errorPointer?.pointee = error as NSError
+        return try await writePresenceWithFallback { publish in
+            guard Auth.auth().currentUser?.uid == uid else { throw CancellationError() }
+            _ = try await db.runTransaction { transaction, errorPointer in
+                do {
+                    let data = try transaction.getDocument(owner).data() ?? [:]
+                    let publicCard = try transaction.getDocument(card).data()
+                    var fields = prefs
+                    fields["statusSessionExpiresAt"] = data["statusSessionExpiresAt"] as? Timestamp ?? Timestamp(date: Date())
+                    var ownerFields = fields
+                    ownerFields["statusAutomatic"] = automatic
+                    ownerFields["statusDurationMinutes"] = minutes
+                    ownerFields["statusUpdatedAt"] = FieldValue.serverTimestamp()
+                    transaction.setData(ownerFields, forDocument: owner, merge: true)
+                    if publish { transaction.setData(fields, forDocument: shared) }
+                    Self.clearPublicActivity(on: card, current: publicCard, in: transaction)
+                } catch {
+                    errorPointer?.pointee = error as NSError
+                }
+                return nil
             }
-            return nil
         }
     }
 
-    private nonisolated static func updatePublicActivity(
-        _ status: String, on card: DocumentReference, current: [String: Any]?, in transaction: Transaction
+    private func writePresenceWithFallback(
+        _ write: (Bool) async throws -> Void
+    ) async throws -> Bool {
+        do {
+            try await write(true)
+            return true
+        } catch let error as NSError where error.domain == FirestoreErrorDomain
+            && error.code == FirestoreErrorCode.Code.permissionDenied.rawValue {
+            // Until the shared rule is deployed, retain the owner's settings and session.
+            try await write(false)
+            return false
+        }
+    }
+
+    private nonisolated static func clearPublicActivity(
+        on card: DocumentReference, current: [String: Any]?, in transaction: Transaction
     ) {
-        guard let current else { return }
-        let isPlaying = status == PlayerActivityStatus.inGame.rawValue
-        guard current["activity"] as? String != status || current["isPlaying"] as? Bool != isPlaying else { return }
-        transaction.updateData(["activity": status, "isPlaying": isPlaying], forDocument: card)
+        guard let current,
+              current["activity"] as? String != "" || current["isPlaying"] as? Bool != false else { return }
+        transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
     }
 
     func loadTournaments() async throws -> [TournamentModel] {
@@ -379,6 +410,89 @@ private enum ProfileInputError: LocalizedError {
         switch self {
         case .invalidLengths: "Enter a display name of 1–60 characters and a bio up to 120 characters."
         case .invalidGamertag: "Use 3–24 letters, numbers, or underscores for your gamertag."
+        }
+    }
+}
+
+
+// App-wide presence lifecycle. The short lease expires even if iOS kills the process.
+@MainActor
+final class ActivityPresenceController {
+    static let shared = ActivityPresenceController()
+
+    private struct Session {
+        let uid: String
+        let id: String
+        let startedAt: Date
+    }
+
+    private var current: Session?
+    private var heartbeat: Task<Void, Never>?
+
+    func enterForeground() {
+        guard let uid = Auth.auth().currentUser?.uid else { return }
+        guard current?.uid != uid else { return }
+        leaveForeground()
+        let session = Session(uid: uid, id: UUID().uuidString, startedAt: Date())
+        current = session
+        heartbeat = Task {
+            var start = true
+            while !Task.isCancelled, current?.id == session.id,
+                  Auth.auth().currentUser?.uid == session.uid {
+                do {
+                    try await ProfileAndTournamentService.shared.updateActivitySession(
+                        userID: session.uid, sessionID: session.id, startedAt: session.startedAt,
+                        start: start, active: true
+                    )
+                    start = false
+                } catch {
+                    print("Presence update failed: \(error.localizedDescription)")
+                }
+                do { try await Task.sleep(for: .seconds(start ? 5 : 20)) }
+                catch { break }
+            }
+        }
+    }
+
+    func prepareForSignOut() async {
+        leaveForeground()
+        // Give the final write a moment; do not prevent logout if the network is unavailable.
+        try? await Task.sleep(for: .seconds(1))
+    }
+
+    func leaveForeground() {
+        guard let session = current else { return }
+        let pending = heartbeat
+        current = nil
+        heartbeat = nil
+        pending?.cancel()
+
+        // Allow a brief best-effort write after the app moves to the background.
+        let app = UIApplication.shared
+        var backgroundTask = UIBackgroundTaskIdentifier.invalid
+        backgroundTask = app.beginBackgroundTask(withName: "Spawne presence") {
+            if backgroundTask != .invalid {
+                app.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
+        }
+        Task { @MainActor in
+            defer {
+                if backgroundTask != .invalid {
+                    app.endBackgroundTask(backgroundTask)
+                    backgroundTask = .invalid
+                }
+            }
+            // Prevent a late foreground claim racing ahead of the final offline write.
+            await pending?.value
+            do {
+                try await ProfileAndTournamentService.shared.updateActivitySession(
+                    userID: session.uid, sessionID: session.id, startedAt: session.startedAt,
+                    start: false, active: false
+                )
+            } catch {
+                print("Presence close failed; the lease will expire.")
+            }
         }
     }
 }

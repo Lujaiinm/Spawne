@@ -23,6 +23,9 @@ struct LoginView: View {
     @State private var mode: Mode
     @State private var email: String
     @State private var password = ""
+    @State private var showsPassword = false
+    @FocusState private var passwordFocus: PasswordField?
+    private enum PasswordField { case secure, visible }
     @State private var registrationGamertag = ""
     @State private var busy = false
     @State private var errorMessage: String?
@@ -38,17 +41,21 @@ struct LoginView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 12) {
-                    SpawneMark(size: 56)
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(mode.title)
+                            .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
 
-                    Text(mode.title)
-                        .font(.title2.bold())
-
-                    if mode == .linkGuest {
-                        Text("Add a login to keep your current profile, progress, and roles when you use another device.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if mode == .linkGuest {
+                            Text("Add a login to keep your current profile, progress, and roles when you use another device.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    SpawneMark(size: embedded ? 72 : 108)
                 }
 
                 if mode == .signIn || mode == .createAccount {
@@ -85,20 +92,17 @@ struct LoginView: View {
                     }
 
                     if mode != .resetPassword {
-                        HStack(spacing: 10) {
-                            Text("Password").font(.subheadline.weight(.semibold))
-                            Spacer()
-                            if mode == .signIn {
-                                Button("Forgot password?") { changeMode(.resetPassword) }
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(PT.adaptive(Color(spawneHex: "CCBAFF"), light: PT.accent))
-                                    .frame(minHeight: 44)
-                            }
+                        Text("Password").font(.subheadline.weight(.semibold))
+                        passwordField
+
+                        if mode == .signIn {
+                            Button("Forgot password?") { changeMode(.resetPassword) }
+                                .buttonStyle(.plain)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(PT.adaptive(Color(spawneHex: "CCBAFF"), light: PT.accent))
+                                .frame(minHeight: 44)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        SecureField("Password", text: $password)
-                            .textContentType(mode == .signIn ? .password : .newPassword)
-                            .padding(14)
-                            .background(PT.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                     }
                 }
                 .padding(16)
@@ -119,11 +123,8 @@ struct LoginView: View {
                         if busy { ProgressView().tint(Color(spawneHex: "1A0D30")) }
                         else { Text(mode.buttonTitle).fontWeight(.semibold) }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 48)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0.75, green: 0.64, blue: 1))
-                .foregroundStyle(Color(red: 0.10, green: 0.05, blue: 0.19))
+                .buttonStyle(SpawneAuthButtonStyle())
                 .disabled(cleanEmail.isEmpty || (mode != .resetPassword && password.isEmpty))
 
                 actions
@@ -140,6 +141,38 @@ struct LoginView: View {
         .navigationBarTitleDisplayMode(.inline)
         .foregroundStyle(PT.text)
         .interactiveDismissDisabled(busy)
+    }
+
+    private var passwordField: some View {
+        HStack(spacing: 4) {
+            Group {
+                if showsPassword {
+                    TextField("Password", text: $password)
+                        .focused($passwordFocus, equals: .visible)
+                } else {
+                    SecureField("Password", text: $password)
+                        .focused($passwordFocus, equals: .secure)
+                }
+            }
+            .textContentType(mode == .signIn ? .password : .newPassword)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .padding(.leading, 14)
+
+            Button {
+                let hadFocus = passwordFocus != nil
+                showsPassword.toggle()
+                if hadFocus { passwordFocus = showsPassword ? .visible : .secure }
+            } label: {
+                Image(systemName: showsPassword ? "eye.slash" : "eye")
+                    .frame(width: 44, height: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(PT.text)
+            .accessibilityLabel(showsPassword ? "Hide password" : "Show password")
+        }
+        .background(PT.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
     }
 
     @ViewBuilder
@@ -173,11 +206,15 @@ struct LoginView: View {
     private func changeMode(_ next: Mode) {
         mode = next
         password = ""
+        showsPassword = false
+        passwordFocus = nil
         errorMessage = nil
         successMessage = nil
     }
 
     private func submit() async {
+        showsPassword = false
+        passwordFocus = nil
         let email = cleanEmail
         let password = password
         let providedGamertag = registrationGamertag.trimmingCharacters(in: .whitespacesAndNewlines)
