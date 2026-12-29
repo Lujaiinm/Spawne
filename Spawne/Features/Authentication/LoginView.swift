@@ -41,22 +41,21 @@ struct LoginView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        SpawneMark(size: embedded ? 52 : 64)
                         Text(mode.title)
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
-
-                        if mode == .linkGuest {
-                            Text("Add a login to keep your current profile, progress, and roles when you use another device.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    SpawneMark(size: embedded ? 72 : 108)
+                    if mode == .linkGuest {
+                        Text("Add a login to keep your current profile, progress, and roles when you use another device.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if mode == .signIn || mode == .createAccount {
                     Picker("Account action", selection: Binding(get: { mode }, set: { changeMode($0) })) {
@@ -132,7 +131,8 @@ struct LoginView: View {
             .disabled(busy)
             .frame(maxWidth: 400)
             .padding(.horizontal, 28)
-            .padding(.vertical, 40)
+            .padding(.top, 20)
+            .padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)

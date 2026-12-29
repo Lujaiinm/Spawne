@@ -8,11 +8,12 @@ To verify, sign in by email, change the gamertag, and check the player card sear
 
 ## Enable and test tournament management
 
-In the shared project, merge `firebase/tournament-admin.rules.fragment` into the deployed rules. Replace the earlier admin status-only grant. Preserve the existing signed-in reads, Host creation, and Player registration rules. In the existing Player registration update predicate, require an empty `resource.data.get('bracketEntrants', [])` and reject a cancelled event so older app versions cannot change the roster after publication. Review overlapping tournament grants in the rules editor.
+Replace the existing tournament match with `firebase/tournament-admin.rules.fragment` when updating the shared rules. Review any overlapping tournament grants before publishing.
 
-1. A Game Host creates a test event and edits its schedule. A regular Player cannot create or edit.
-2. At least two players register. Check the withdrawal confirmation and verify that a capacity below the entrant count is rejected.
-3. An Admin closes registration, publishes the bracket, and records a non-tied score. Reload as a Player and verify that the result and the next match are saved.
+1. Sign in as Game Host and create a test event using the calendar and time picker. Confirm that the document has a `scheduledAt` timestamp.
+2. As a Player on a second simulator, check Home and Play → Tournaments, then register. Confirm that edits appear on both accounts. A Player should only be able to change their own registration.
+3. With at least two registrations, sign in as Admin, close registration, publish the bracket, and record a score. Verify the next match from the Player account.
 4. Cancel a separate test event and verify that the app shows the cancellation and blocks registration.
+5. Delete a separate event with no registrations or bracket. Use Cancel to preserve the history of events that already have entries.
 
 The bracket seeds individual registrations. Staff enter results after matches are played outside Spawne.

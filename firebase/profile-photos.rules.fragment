@@ -1,0 +1,30 @@
+// Add inside match /databases/{database}/documents. Photos are projected from
+// the owner's profile and shared only while the owner has a non-private player card.
+match /playerProfilePhotos/{uid} {
+  function owner() {
+    return request.auth != null && request.auth.uid == uid;
+  }
+
+  function sharesPhotos() {
+    return exists(/databases/$(database)/documents/spawnePlayersPublic/$(uid))
+      && exists(/databases/$(database)/documents/users/$(uid))
+      && get(/databases/$(database)/documents/users/$(uid)).data.get('isPrivate', false) == false;
+  }
+
+  function validPhoto(url, saved) {
+    return url == '' || (url == saved && url is string && url.size() <= 2048
+      && url.matches('https://res[.]cloudinary[.]com/yrd9kv1p/image/upload/.+'));
+  }
+
+  function matchesOwnerPhotos() {
+    let photos = request.resource.data;
+    let profile = getAfter(/databases/$(database)/documents/users/$(uid)).data;
+    return photos.keys().hasOnly(['avatarURL', 'bannerURL'])
+      && validPhoto(photos.avatarURL, profile.get('avatarURL', ''))
+      && validPhoto(photos.bannerURL, profile.get('bannerURL', ''));
+  }
+
+  allow get: if owner() || (request.auth != null && sharesPhotos());
+  allow create, update: if owner() && matchesOwnerPhotos();
+  allow delete: if owner();
+}

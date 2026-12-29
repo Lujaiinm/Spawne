@@ -1,17 +1,89 @@
-// Insert inside match /databases/{database}/documents alongside player/host rules.
-// Review overlapping allows when deploying. Player registration rules must also
-// require an empty bracketEntrants list for roster changes.
+// Replace the tournament match inside match /databases/{database}/documents.
+// Documents store tournament details, an optional scheduledAt timestamp for
+// legacy compatibility, and roster and bracket data. Roles come from Auth claims.
 match /tournaments/{tournamentId} {
+  function validHostCreation() {
+    let event = request.resource.data;
+    let fields = ['title', 'gameTitle', 'mode', 'scheduleText', 'prizeOrXP',
+      'maxTeams', 'bracketNotes', 'registeredUserIds', 'status', 'createdBy'];
+    return request.auth.token.get('tournamentHost', false) == true
+      && event.keys().hasAll(fields) && event.keys().hasOnly(fields.concat(['scheduledAt', 'coverURL']))
+      && event.createdBy == request.auth.uid
+      && validDetails(event) && event.status == 'Upcoming'
+      && event.maxTeams is int && event.maxTeams >= 2 && event.maxTeams <= 160
+      && event.registeredUserIds == [];
+  }
+
+  function changesOwnRegistration() {
+    let uid = request.auth.uid;
+    let before = resource.data.get('registeredUserIds', []);
+    let after = request.resource.data.registeredUserIds;
+    let status = resource.data.get('status', 'Upcoming');
+    let capacity = resource.data.get('maxTeams', tournamentId == 'gulf_clash' ? 160 : 32);
+    return request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['registeredUserIds'])
+      && resource.data.get('bracketEntrants', []).size() == 0
+      && status is string && status.lower() != 'cancelled'
+      && before is list && after is list && after.size() == after.toSet().size()
+      && after.toSet().difference(before.toSet()).hasOnly([uid])
+      && before.toSet().difference(after.toSet()).hasOnly([uid])
+      && (
+        (!(uid in before) && uid in after
+          && after.size() == before.size() + 1
+          && status is string && status.lower() in ['open', 'upcoming']
+          && capacity is int && after.size() <= capacity)
+        || (uid in before && !(uid in after) && after.size() == before.size() - 1)
+      );
+  }
+
+  allow read: if request.auth != null;
+  allow create: if request.auth != null && validHostCreation();
+  allow update: if request.auth != null && changesOwnRegistration();
+
   function tournamentAdmin() {
     return request.auth != null && request.auth.token.get('admin', false) == true;
+  }
+
+  function ownsTournament() {
+    return request.auth != null
+      && request.auth.token.get('tournamentHost', false) == true
+      && resource.data.get('createdBy', '') == request.auth.uid;
+  }
+
+  function validDetails(event) {
+    return event.title is string && event.title.size() > 0 && event.title.size() <= 80
+      && event.gameTitle is string && event.gameTitle.size() > 0 && event.gameTitle.size() <= 60
+      && event.scheduleText is string && event.scheduleText.size() > 0 && event.scheduleText.size() <= 120
+      && (!event.keys().hasAny(['scheduledAt']) || event.scheduledAt is timestamp)
+      && (!event.keys().hasAny(['coverURL']) || (event.coverURL is string && event.coverURL.size() <= 2048
+        && event.coverURL.matches('https://res[.]cloudinary[.]com/yrd9kv1p/image/upload/.+')))
+      && event.mode is string && event.mode.size() <= 80
+      && event.prizeOrXP is string && event.prizeOrXP.size() <= 100
+      && event.bracketNotes is string && event.bracketNotes.size() <= 2000;
+  }
+
+  function editsDetails() {
+    let after = request.resource.data;
+    return (tournamentAdmin() || ownsTournament())
+      && resource.data.get('status', 'Upcoming').lower() != 'cancelled'
+      && resource.data.get('bracketEntrants', []).size() == 0
+      && after.diff(resource.data).affectedKeys().hasOnly([
+        'title', 'gameTitle', 'mode', 'scheduleText', 'scheduledAt', 'prizeOrXP', 'maxTeams', 'bracketNotes', 'coverURL'
+      ])
+      && (after.get('coverURL', '') == resource.data.get('coverURL', '') || ownsTournament())
+      && (!resource.data.keys().hasAny(['scheduledAt']) || after.keys().hasAny(['scheduledAt']))
+      && validDetails(after)
+      && after.maxTeams is int && after.maxTeams >= 2 && after.maxTeams <= 160
+      && after.maxTeams >= resource.data.get('registeredUserIds', []).size();
   }
 
   function changesStatus() {
     let after = request.resource.data;
     return after.diff(resource.data).affectedKeys().hasOnly(['status'])
-      && resource.data.get('status', 'Upcoming') != 'Cancelled'
-      && (after.status in ['Closed', 'Cancelled']
-        || (after.status == 'Open' && resource.data.get('bracketEntrants', []).size() == 0));
+      && resource.data.get('status', 'Upcoming').lower() != 'cancelled'
+      && ((after.status == 'Cancelled' && (tournamentAdmin() || ownsTournament()))
+        || (tournamentAdmin() && (after.status == 'Closed'
+          || (after.status == 'Open' && resource.data.get('bracketEntrants', []).size() == 0))));
   }
 
   function managesBracket() {
@@ -28,23 +100,12 @@ match /tournaments/{tournamentId} {
         || (beforeEntries.size() >= 2 && after.bracketEntrants == beforeEntries));
   }
 
-  function editsDetails() {
-    let after = request.resource.data;
-    return (tournamentAdmin() || (request.auth != null
-        && request.auth.token.get('tournamentHost', false) == true
-        && resource.data.get('createdBy', '') == request.auth.uid))
-      && resource.data.get('status', 'Upcoming') != 'Cancelled'
+  function hasNoEntriesOrBracket() {
+    return resource.data.get('registeredUserIds', []).size() == 0
       && resource.data.get('bracketEntrants', []).size() == 0
-      && after.diff(resource.data).affectedKeys().hasOnly([
-        'title', 'gameTitle', 'mode', 'scheduleText', 'prizeOrXP', 'maxTeams', 'bracketNotes'
-      ])
-      && after.title is string && after.title.size() > 0 && after.title.size() <= 80
-      && after.gameTitle is string && after.gameTitle.size() > 0 && after.gameTitle.size() <= 60
-      && after.scheduleText is string && after.scheduleText.size() > 0 && after.scheduleText.size() <= 120
-      && after.mode is string && after.prizeOrXP is string && after.bracketNotes is string
-      && after.maxTeams is int && after.maxTeams >= 2 && after.maxTeams <= 160
-      && after.maxTeams >= resource.data.get('registeredUserIds', []).size();
+      && resource.data.get('bracketScores', {}).size() == 0;
   }
 
-  allow update: if editsDetails() || (tournamentAdmin() && (changesStatus() || managesBracket()));
+  allow update: if editsDetails() || changesStatus() || (tournamentAdmin() && managesBracket());
+  allow delete: if (tournamentAdmin() || ownsTournament()) && hasNoEntriesOrBracket();
 }

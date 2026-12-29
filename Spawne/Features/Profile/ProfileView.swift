@@ -15,12 +15,11 @@ struct ProfileView: View {
     @State private var showEdit = false
     @State private var showAccount = false
     @State private var showGuardian = false
-    @State private var showsStaffTools = false
+    @State private var canHostTournaments = false
+    @State private var canAdministerTournaments = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
-    @State private var libraryListener: ListenerRegistration?
-    @State private var librarySession = UUID()
     @State private var activityStatus: PlayerActivityStatus = .offline
     @State private var activityPresence: PlayerPresence?
     @State private var activityListener: ListenerRegistration?
@@ -69,6 +68,7 @@ struct ProfileView: View {
 
                             playerOverview
                             favoriteGames
+                            wishlist
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 20)
@@ -76,6 +76,7 @@ struct ProfileView: View {
                     }
                 }
             }
+            .task { await observeLibrary() }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showEdit) {
                 EditProfileView(profile: $profile)
@@ -113,9 +114,6 @@ struct ProfileView: View {
                 await loadProfileSettings()
             }
             .task {
-                await observeLibrary()
-            }
-            .task {
                 await observeActivity()
                 while !Task.isCancelled {
                     if let activityPresence { activityStatus = activityPresence.effectiveStatus }
@@ -127,10 +125,6 @@ struct ProfileView: View {
                 activitySession = UUID()
                 activityListener?.remove()
                 activityListener = nil
-
-                librarySession = UUID()
-                libraryListener?.remove()
-                libraryListener = nil
             }
             .onChange(of: dailyLimit) { _, _ in
                 scheduleGuardianSave()
@@ -499,7 +493,7 @@ struct ProfileView: View {
                 }
                 .buttonStyle(.plain)
 
-                if showsStaffTools {
+                if canHostTournaments || canAdministerTournaments {
                     divider
 
                     NavigationLink {
@@ -508,8 +502,8 @@ struct ProfileView: View {
                         overviewRow(
                             "gearshape",
                             Color(red: 0.30, green: 0.80, blue: 0.90),
-                            "Host & Admin tools",
-                            "Create events and manage registration"
+                            staffTitle,
+                            canAdministerTournaments ? "Manage registration and brackets" : "Create and edit your tournaments"
                         )
                     }
                     .buttonStyle(.plain)
@@ -519,15 +513,22 @@ struct ProfileView: View {
         }
     }
 
+    private var staffTitle: String {
+        if canHostTournaments && canAdministerTournaments { return "Host & Admin tools" }
+        return canAdministerTournaments ? "Admin tools" : "Game Host tools"
+    }
+
     private func refreshStaffTools() async {
         let auth = AuthService.shared
         guard let uid = auth.currentUserId, auth.currentEmail != nil, !auth.isGuest else {
-            showsStaffTools = false
+            canHostTournaments = false
+            canAdministerTournaments = false
             return
         }
         let access = try? await auth.tournamentAccess(refresh: true)
         guard !Task.isCancelled, auth.currentUserId == uid else { return }
-        showsStaffTools = access?.canHost == true || access?.isAdmin == true
+        canHostTournaments = access?.canHost == true
+        canAdministerTournaments = access?.isAdmin == true
     }
 
     private var divider: some View {
@@ -775,7 +776,7 @@ struct ProfileView: View {
             return "Open library to retry"
         }
 
-        guard let count = libraryGames?.count else {
+        guard let count = libraryGames?.filter({ $0.collection == "library" }).count else {
             return "Loading library…"
         }
 
@@ -785,47 +786,52 @@ struct ProfileView: View {
     }
 
     private func observeLibrary() async {
-        libraryListener?.remove()
         libraryError = nil
-
-        let session = UUID()
-        librarySession = session
-
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-
-            guard !Task.isCancelled,
-                  librarySession == session else {
-                return
-            }
-
-            libraryListener = DiscoverView.Game.libraryQuery(
-                for: uid
-            ).addSnapshotListener { snapshot, error in
-
-                let games = snapshot.map { DiscoverView.Game.ownedGames(from: $0) }
-
-                let message = error?.localizedDescription
-
-                Task { @MainActor in
-                    guard librarySession == session,
-                          AuthService.shared.currentUserId == uid else {
-                        return
-                    }
-
-                    libraryGames = games
-                    libraryError = message
+            try Task.checkCancellation()
+            let (updates, continuation) = AsyncThrowingStream<[DiscoverView.Game], Error>
+                .makeStream(bufferingPolicy: .bufferingNewest(1))
+            let listener = DiscoverView.Game.libraryQuery(for: uid).addSnapshotListener { snapshot, error in
+                if let error {
+                    continuation.finish(throwing: error)
+                } else if let snapshot {
+                    continuation.yield(DiscoverView.Game.fromLibrarySnapshot(snapshot))
                 }
             }
+            defer { listener.remove() }
 
-        } catch {
-            guard !Task.isCancelled,
-                  librarySession == session else {
-                return
+            for try await games in updates {
+                guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
+                libraryGames = games
             }
-
+        } catch {
+            guard !Task.isCancelled else { return }
             libraryGames = nil
             libraryError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var wishlist: some View {
+        if let games = libraryGames?.filter({ $0.collection == "wishlist" }), let first = games.first {
+            NavigationLink {
+                DiscoverView(showWishlist: true)
+            } label: {
+                HStack(spacing: 12) {
+                    PTIconTile(systemName: "bookmark.heart", tint: PT.accent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("My wishlist").font(.headline).foregroundStyle(PT.text)
+                        Text(games.count == 1 ? first.name : "\(games.count) saved games")
+                            .font(.subheadline).foregroundStyle(PT.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(PT.textSecondary)
+                }
+                .padding(16)
+                .ptCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -840,10 +846,10 @@ struct ProfileView: View {
                     .foregroundStyle(PT.textSecondary)
 
             } else if let libraryGames {
-                let favorites = libraryGames.filter { $0.collection == "library" && $0.favorite }
+                let favorites = libraryGames.filter(\.isLibraryFavorite)
 
                 if favorites.isEmpty {
-                    Text("Tap a heart in Game Library to add a favorite.")
+                    Text("Tap the heart on a game in your library. When it fills in, the game will appear here.")
                         .foregroundStyle(PT.textSecondary)
 
                 } else {
@@ -1329,7 +1335,7 @@ struct EditProfileView: View {
 
 // MARK: - Profile Photo
 
-private struct ProfilePhoto<Placeholder: View>: View {
+struct ProfilePhoto<Placeholder: View>: View {
     let url: String?
 
     @ViewBuilder let placeholder: () -> Placeholder

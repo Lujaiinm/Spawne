@@ -166,7 +166,7 @@ struct FriendsListView: View {
         .onAppear { social.start(); follow.start() }
         .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
         .sheet(item: $profilePlayer) { player in
-            PublicPlayerProfileView(player: player)
+            PublicPlayerProfileView(playerID: player.id)
         }
         .fullScreenCover(item: $chatFriend) { friend in
             FriendConversation(friend: friend)

@@ -434,9 +434,11 @@ struct StoryViewerView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(currentStory.authorName)
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(.white)
+                        PublicPlayerProfileLink(playerID: currentStory.authorId, name: currentStory.authorName) {
+                            Text(currentStory.authorName)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                        }
 
                         Text("Story \(storyIndexInUserGroup + 1) of \(currentUserStories.count)")
                             .font(.system(size: 10))
@@ -799,9 +801,11 @@ struct StoryViewerView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(replies) { reply in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(reply.authorName)
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(mint)
+                                PublicPlayerProfileLink(playerID: reply.authorId, name: reply.authorName) {
+                                    Text(reply.authorName)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(mint)
+                                }
 
                                 Text(reply.text)
                                     .font(.system(size: 12))

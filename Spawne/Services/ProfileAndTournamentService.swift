@@ -12,8 +12,41 @@ final class ProfileAndTournamentService {
 
     func loadProfile() async throws -> UserProfileModel {
         let uid = try await AuthService.shared.signInIfNeeded()
-        let snapshot = try await db.collection("users").document(uid).getDocument()
-        return UserProfileModel(data: snapshot.data() ?? [:])
+        let user = db.collection("users").document(uid)
+        let snapshot = try await user.getDocument()
+        let profile = UserProfileModel(data: snapshot.data() ?? [:])
+        if profile.avatarURL != nil || profile.bannerURL != nil {
+            try? await syncSharedProfilePhotos(for: user)
+        }
+        return profile
+    }
+
+    private func syncSharedProfilePhotos(for user: DocumentReference) async throws {
+        let media = db.collection("playerProfilePhotos").document(user.documentID)
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let data = try transaction.getDocument(user).data() ?? [:]
+                let current = try transaction.getDocument(media).data()
+                let uploads = Self.profilePhotoFields(data)
+                if current?["avatarURL"] as? String != uploads["avatarURL"]
+                    || current?["bannerURL"] as? String != uploads["bannerURL"] {
+                    transaction.setData(uploads, forDocument: media)
+                }
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
+        }
+    }
+
+    private nonisolated static func profilePhotoFields(_ data: [String: Any]) -> [String: String] {
+        let avatar = data["avatarURL"] as? String
+        let banner = data["bannerURL"] as? String
+        return [
+            "avatarURL": CloudinaryService.imageURL(avatar) == nil ? "" : (avatar ?? ""),
+            "bannerURL": CloudinaryService.imageURL(banner) == nil ? "" : (banner ?? "")
+        ]
     }
 
     func saveProfile(_ profile: UserProfileModel, avatarURL: String?, bannerURL: String?) async throws {
@@ -34,10 +67,17 @@ final class ProfileAndTournamentService {
         if let bannerURL { fields["bannerURL"] = bannerURL }
         let user = db.collection("users").document(uid)
         let card = db.collection("spawnePlayersPublic").document(uid)
+        let media = db.collection("playerProfilePhotos").document(uid)
+        let changesPhoto = avatarURL != nil || bannerURL != nil
         let isPrivate = profile.isPrivate
         _ = try await db.runTransaction { [fields] transaction, errorPointer in
             do {
                 let shared = try transaction.getDocument(card).data()
+                if changesPhoto {
+                    let previous = try transaction.getDocument(user).data() ?? [:]
+                    let photos = Self.profilePhotoFields(previous.merging(fields) { _, new in new })
+                    transaction.setData(photos, forDocument: media)
+                }
                 transaction.setData(fields, forDocument: user, merge: true)
                 if let shared {
                     if isPrivate {
@@ -208,36 +248,51 @@ final class ProfileAndTournamentService {
         transaction.updateData(["activity": "", "isPlaying": false], forDocument: card)
     }
 
-    func loadTournaments() async throws -> [TournamentModel] {
-        _ = try await AuthService.shared.signInIfNeeded()
-        let snapshot = try await db.collection("tournaments").getDocuments()
-        return snapshot.documents.compactMap {
-            TournamentModel(id: $0.documentID, data: $0.data())
+    func observeTournaments() -> AsyncThrowingStream<[TournamentModel], Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let listener = db.collection("tournaments").addSnapshotListener { snapshot, error in
+                if let error {
+                    continuation.finish(throwing: error)
+                    return
+                }
+                guard let snapshot else { return }
+                let events = snapshot.documents.compactMap {
+                    TournamentModel(id: $0.documentID, data: $0.data())
+                }.sorted { left, right in
+                    let leftDate = left.scheduledAt ?? .distantFuture
+                    let rightDate = right.scheduledAt ?? .distantFuture
+                    if leftDate != rightDate { return leftDate < rightDate }
+                    return left.title.localizedStandardCompare(right.title) == .orderedAscending
+                }
+                continuation.yield(events)
+            }
+            continuation.onTermination = { _ in listener.remove() }
         }
-        .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     func createTournament(
         title: String,
         game: String,
         mode: String,
-        schedule: String,
+        scheduledAt: Date,
         prize: String,
         maxTeams: Int,
-        bracketNotes: String
+        bracketNotes: String,
+        coverURL: String?
     ) async throws -> TournamentModel {
         let uid = try await AuthService.shared.signInIfNeeded()
         guard try await AuthService.shared.tournamentAccess().canHost else { throw TournamentError.hostRequired }
         guard (1...80).contains(title.count), (1...60).contains(game.count),
-              (1...120).contains(schedule.count), (2...160).contains(maxTeams) else {
+              (2...160).contains(maxTeams) else {
             throw TournamentError.invalidTitle
         }
         let document = db.collection("tournaments").document()
-        let data: [String: Any] = [
+        var data: [String: Any] = [
             "title": title,
             "gameTitle": game,
             "mode": mode,
-            "scheduleText": schedule,
+            "scheduleText": TournamentModel.scheduleLabel(for: scheduledAt),
+            "scheduledAt": Timestamp(date: scheduledAt),
             "prizeOrXP": prize,
             "maxTeams": maxTeams,
             "bracketNotes": bracketNotes,
@@ -245,6 +300,7 @@ final class ProfileAndTournamentService {
             "status": "Upcoming",
             "createdBy": uid
         ]
+        if let coverURL { data["coverURL"] = coverURL }
         guard let tournament = TournamentModel(id: document.documentID, data: data) else {
             throw TournamentError.invalidTitle
         }
@@ -252,18 +308,19 @@ final class ProfileAndTournamentService {
         return tournament
     }
 
-    func editTournament(_ id: String, title: String, game: String, mode: String, schedule: String,
-                        prize: String, maxTeams: Int, bracketNotes: String) async throws -> TournamentModel {
+    func editTournament(_ id: String, title: String, game: String, mode: String, scheduledAt: Date,
+                        prize: String, maxTeams: Int, bracketNotes: String, coverURL: String?) async throws -> TournamentModel {
         let uid = try await AuthService.shared.signInIfNeeded()
         let access = try await AuthService.shared.tournamentAccess()
         guard access.canHost || access.isAdmin else { throw TournamentError.hostRequired }
         guard (1...80).contains(title.count), (1...60).contains(game.count),
-              (1...120).contains(schedule.count), (2...160).contains(maxTeams) else {
+              (2...160).contains(maxTeams) else {
             throw TournamentError.invalidTitle
         }
         let document = db.collection("tournaments").document(id)
         let fields: [String: Any] = [
-            "title": title, "gameTitle": game, "mode": mode, "scheduleText": schedule,
+            "title": title, "gameTitle": game, "mode": mode,
+            "scheduleText": TournamentModel.scheduleLabel(for: scheduledAt), "scheduledAt": Timestamp(date: scheduledAt),
             "prizeOrXP": prize, "maxTeams": maxTeams, "bracketNotes": bracketNotes
         ]
         let result = try await db.runTransaction { transaction, errorPointer in
@@ -275,8 +332,15 @@ final class ProfileAndTournamentService {
                     throw TournamentError.bracketLocked
                 }
                 guard maxTeams >= event.registeredUserIds.count else { throw TournamentError.capacityBelowEntries }
-                transaction.updateData(fields, forDocument: document)
-                return TournamentModel(id: id, data: data.merging(fields) { _, new in new })
+                var updates = fields
+                if let coverURL {
+                    guard access.canHost, event.createdBy == uid else { throw TournamentError.hostRequired }
+                    updates["coverURL"] = coverURL.isEmpty ? FieldValue.delete() : coverURL as Any
+                }
+                transaction.updateData(updates, forDocument: document)
+                var saved = data.merging(fields) { _, new in new }
+                if let coverURL { saved["coverURL"] = coverURL.isEmpty ? nil : coverURL }
+                return TournamentModel(id: id, data: saved)
             } catch {
                 errorPointer?.pointee = error as NSError
                 return nil
@@ -286,16 +350,39 @@ final class ProfileAndTournamentService {
         return saved
     }
 
-    func setTournamentStatus(_ status: TournamentStatus, tournamentID: String) async throws {
-        guard try await AuthService.shared.tournamentAccess().isAdmin else {
-            throw TournamentError.adminRequired
+    func deleteTournament(_ id: String) async throws {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let access = try await AuthService.shared.tournamentAccess()
+        let document = db.collection("tournaments").document(id)
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                guard let data = try transaction.getDocument(document).data(),
+                      let event = TournamentModel(id: id, data: data) else { return nil }
+                guard access.isAdmin || (access.canHost && event.createdBy == uid) else {
+                    throw TournamentError.hostRequired
+                }
+                guard event.canDelete else { throw TournamentError.deleteWithEntries }
+                transaction.deleteDocument(document)
+                return nil
+            } catch {
+                errorPointer?.pointee = error as NSError
+                return nil
+            }
         }
+    }
+
+    func setTournamentStatus(_ status: TournamentStatus, tournamentID: String) async throws {
+        let uid = try await AuthService.shared.signInIfNeeded()
+        let access = try await AuthService.shared.tournamentAccess()
         let document = db.collection("tournaments").document(tournamentID)
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 guard let data = try transaction.getDocument(document).data(),
                       let event = TournamentModel(id: tournamentID, data: data) else {
                     throw TournamentError.missing
+                }
+                guard access.isAdmin || (status == .cancelled && access.canHost && event.createdBy == uid) else {
+                    throw TournamentError.adminRequired
                 }
                 guard event.status != TournamentStatus.cancelled.rawValue,
                       status != .open || event.bracketEntrants.isEmpty else { throw TournamentError.bracketLocked }
@@ -384,7 +471,7 @@ final class ProfileAndTournamentService {
 
 nonisolated private enum TournamentError: LocalizedError {
     case invalidTitle, missing, closed, full, invalidRegistration, adminRequired, hostRequired
-    case closeFirst, invalidScore, invalidBracket, bracketLocked, capacityBelowEntries
+    case closeFirst, invalidScore, invalidBracket, bracketLocked, capacityBelowEntries, deleteWithEntries
 
     var errorDescription: String? {
         switch self {
@@ -396,6 +483,7 @@ nonisolated private enum TournamentError: LocalizedError {
         case .invalidBracket: "A new bracket needs between 2 and 160 registered entrants."
         case .bracketLocked: "This action is unavailable after cancellation or bracket publication."
         case .capacityBelowEntries: "Capacity cannot be lower than the number of registered entrants."
+        case .deleteWithEntries: "This tournament has entries or a bracket. Cancel it to keep its history."
         case .missing: "This tournament has been removed."
         case .closed: "Registration has closed."
         case .full: "This tournament is full."

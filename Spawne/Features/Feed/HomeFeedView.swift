@@ -6,16 +6,19 @@ import AVKit
 struct FeedComment: Identifiable {
     let id: String
     let authorName: String
+    let authorID: String?
     let text: String
 
     init(
         id: String = UUID().uuidString,
         authorName: String,
-        text: String
+        text: String,
+        authorID: String? = nil
     ) {
         self.id = id
         self.authorName = authorName
         self.text = text
+        self.authorID = authorID
     }
 }
 
@@ -30,6 +33,8 @@ struct HomeFeedView: View {
     @State private var posts = FeedPost.samples
     @State private var isLoading = false
     @State private var feedError: String?
+    @State private var featuredTournament: TournamentModel?
+    @State private var tournamentsLoaded = false
 
     @State private var currentUserID: String?
     @State private var editingPost: FeedPost?
@@ -183,6 +188,7 @@ struct HomeFeedView: View {
             .task {
                 await loadPosts()
             }
+            .task { await watchTournamentCard() }
             .refreshable {
                 await loadPosts()
             }
@@ -799,9 +805,21 @@ struct HomeFeedView: View {
 
     // MARK: - Tournament
 
+    private func watchTournamentCard() async {
+        do {
+            _ = try await AuthService.shared.signInIfNeeded()
+            for try await events in ProfileAndTournamentService.shared.observeTournaments() {
+                featuredTournament = TournamentModel.featured(in: events)
+                tournamentsLoaded = true
+            }
+        } catch {
+            featuredTournament = nil
+        }
+    }
+
     private var tournamentCard: some View {
         NavigationLink {
-            TournamentView()
+            TournamentView(initialTournamentID: featuredTournament?.id)
         } label: {
             ZStack(alignment: .leading) {
                 LinearGradient(
@@ -812,6 +830,13 @@ struct HomeFeedView: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
+
+                if let cover = CloudinaryService.imageURL(featuredTournament?.coverURL) {
+                    ProfilePhoto(url: cover.absoluteString) { Color.clear }
+                        .accessibilityHidden(true)
+                    LinearGradient(colors: [.black.opacity(0.78), .black.opacity(0.22)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
 
                 Circle()
                     .fill(PT.theme.secondaryAccentColor.opacity(0.10))
@@ -830,22 +855,22 @@ struct HomeFeedView: View {
                                 .fill(PT.theme.secondaryAccentColor)
                                 .frame(width: 6, height: 6)
 
-                            Text("WEEKLY TOURNAMENT")
+                            Text("TOURNAMENTS")
                                 .font(.system(size: 9, weight: .bold))
                                 .tracking(1.3)
                                 .foregroundColor(PT.theme.secondaryAccentColor)
                         }
 
-                        Text("Gulf Clash")
+                        Text(featuredTournament?.title ?? "Browse tournaments")
                             .font(.system(size: 23, weight: .bold))
                             .foregroundColor(.white)
 
-                        Text("Compete. Conquer. Claim your victory.")
+                        Text(featuredTournament?.scheduleLabel ?? (tournamentsLoaded ? "See events and brackets" : "Explore upcoming events"))
                             .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.75))
 
                         HStack(spacing: 7) {
-                            Text("Explore tournament")
+                            Text(featuredTournament == nil ? "View tournaments" : "View event")
                             Image(systemName: "arrow.right")
                         }
                         .font(.system(size: 11, weight: .bold))
@@ -960,31 +985,36 @@ struct HomeFeedView: View {
     private func postCard(_ post: FeedPost) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(post.avatarColor.opacity(0.25))
-                    .frame(width: 43, height: 43)
-                    .overlay {
-                        Text(post.initials)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(PT.text)
-                    }
+                PublicPlayerProfileLink(playerID: post.authorId, name: post.author) {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(post.avatarColor.opacity(0.25))
+                            .frame(width: 43, height: 43)
+                            .overlay {
+                                Text(post.initials)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(PT.text)
+                            }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(post.author)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(PT.text)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text(post.author)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(PT.text)
 
-                        if post.verified {
-                            Image(systemName: "checkmark.seal.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(mint)
+                                if post.verified {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(mint)
+                                }
+                            }
+
+                            Text("\(post.game) · \(post.time)")
+                                .font(.system(size: 10))
+                                .foregroundColor(PT.textSecondary)
                         }
                     }
-
-                    Text("\(post.game) · \(post.time)")
-                        .font(.system(size: 10))
-                        .foregroundColor(PT.textSecondary)
+                    .contentShape(Rectangle())
                 }
 
                 Spacer()
@@ -1686,9 +1716,11 @@ struct CommentsSheet: View {
                                             }
 
                                         VStack(alignment: .leading, spacing: 5) {
-                                            Text(comment.authorName)
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundColor(mint)
+                                            PublicPlayerProfileLink(playerID: comment.authorID, name: comment.authorName) {
+                                                Text(comment.authorName)
+                                                    .font(.system(size: 12, weight: .bold))
+                                                    .foregroundColor(mint)
+                                            }
 
                                             Text(comment.text)
                                                 .font(.system(size: 12))

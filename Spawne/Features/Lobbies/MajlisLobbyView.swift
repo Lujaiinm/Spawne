@@ -520,8 +520,11 @@ struct MajlisLobbyView: View {
             Text("Welcome to \(room.chatTitle)!").font(.footnote).foregroundStyle(MajlisPalette.muted)
             ForEach(messages) { message in
                 HStack(alignment: .top, spacing: 6) {
-                    Text(message.senderID == uid ? "You" : (members[message.senderID]?.name ?? message.senderName))
-                        .font(.footnote.bold()).foregroundStyle(MajlisPalette.gold)
+                    let name = members[message.senderID]?.name ?? message.senderName
+                    PublicPlayerProfileLink(playerID: message.senderID, name: name) {
+                        Text(message.senderID == uid ? "You" : name)
+                            .font(.footnote.bold()).foregroundStyle(MajlisPalette.gold)
+                    }
                     Text(message.text).font(.footnote)
                 }
             }
