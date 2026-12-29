@@ -100,7 +100,10 @@ struct ChatRoomView: View {
             NavigationStack {
                 List(chat.memberIds, id: \.self) { id in
                     HStack {
-                        Text(id == userId ? "You" : chat.memberNames[id] ?? "Player")
+                        let name = id == userId ? "You" : chat.memberNames[id] ?? "Player"
+                        PublicPlayerProfileLink(playerID: id, name: name) {
+                            Text(name)
+                        }
                         Spacer()
                         if id != userId { ChatActivityLabel(userID: id) }
                     }
@@ -335,17 +338,21 @@ struct ChatRoomView: View {
             if chat.isGroup {
                 GroupAvatar(members: chat.members(excluding: userId), size: 48)
             } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title),
-                               presence: activity?.displayStatus(at: context.date), size: 48, ring: 3)
+                PublicPlayerProfileLink(playerID: peerID, name: title) {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        ChatAvatar(name: title, accent: ChatPalette.accent(for: title),
+                                   presence: activity?.displayStatus(at: context.date), size: 48, ring: 3)
+                    }
                 }
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .lineLimit(1)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(PT.text)
+                PublicPlayerProfileLink(playerID: peerID, name: title) {
+                    Text(title)
+                        .lineLimit(1)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(PT.text)
+                }
                 if chat.isGroup {
                     Button("\(chat.memberIds.count) members") { showMembers = true }
                         .font(.subheadline)
@@ -428,10 +435,12 @@ struct ChatRoomView: View {
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
                 if chat.isGroup && !isMine {
-                    Text(message.senderName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(ChatPalette.accentText)
-                        .padding(.horizontal, 4)
+                    PublicPlayerProfileLink(playerID: message.senderId, name: message.senderName) {
+                        Text(message.senderName)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(ChatPalette.accentText)
+                            .padding(.horizontal, 4)
+                    }
                 }
                 if message.text == Self.inviteText {
                     VStack(alignment: .leading, spacing: 8) {

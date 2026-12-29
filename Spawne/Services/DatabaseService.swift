@@ -186,7 +186,8 @@ final class DatabaseService {
                 return FeedComment(
                     id: commentDocument.documentID,
                     authorName: commentAuthor,
-                    text: text
+                    text: text,
+                    authorID: commentData["authorId"] as? String
                 )
             }
 
@@ -559,7 +560,8 @@ final class DatabaseService {
         return FeedComment(
             id: reference.documentID,
             authorName: authorName,
-            text: trimmedText
+            text: trimmedText,
+            authorID: userId
         )
     }
 

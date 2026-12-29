@@ -6,16 +6,19 @@ import AVKit
 struct FeedComment: Identifiable {
     let id: String
     let authorName: String
+    let authorID: String?
     let text: String
 
     init(
         id: String = UUID().uuidString,
         authorName: String,
-        text: String
+        text: String,
+        authorID: String? = nil
     ) {
         self.id = id
         self.authorName = authorName
         self.text = text
+        self.authorID = authorID
     }
 }
 
@@ -977,31 +980,36 @@ struct HomeFeedView: View {
     private func postCard(_ post: FeedPost) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(post.avatarColor.opacity(0.25))
-                    .frame(width: 43, height: 43)
-                    .overlay {
-                        Text(post.initials)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(PT.text)
-                    }
+                PublicPlayerProfileLink(playerID: post.authorId, name: post.author) {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(post.avatarColor.opacity(0.25))
+                            .frame(width: 43, height: 43)
+                            .overlay {
+                                Text(post.initials)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(PT.text)
+                            }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(post.author)
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(PT.text)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text(post.author)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(PT.text)
 
-                        if post.verified {
-                            Image(systemName: "checkmark.seal.fill")
-                                .font(.system(size: 11))
-                                .foregroundColor(mint)
+                                if post.verified {
+                                    Image(systemName: "checkmark.seal.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(mint)
+                                }
+                            }
+
+                            Text("\(post.game) · \(post.time)")
+                                .font(.system(size: 10))
+                                .foregroundColor(PT.textSecondary)
                         }
                     }
-
-                    Text("\(post.game) · \(post.time)")
-                        .font(.system(size: 10))
-                        .foregroundColor(PT.textSecondary)
+                    .contentShape(Rectangle())
                 }
 
                 Spacer()
@@ -1703,9 +1711,11 @@ struct CommentsSheet: View {
                                             }
 
                                         VStack(alignment: .leading, spacing: 5) {
-                                            Text(comment.authorName)
-                                                .font(.system(size: 12, weight: .bold))
-                                                .foregroundColor(mint)
+                                            PublicPlayerProfileLink(playerID: comment.authorID, name: comment.authorName) {
+                                                Text(comment.authorName)
+                                                    .font(.system(size: 12, weight: .bold))
+                                                    .foregroundColor(mint)
+                                            }
 
                                             Text(comment.text)
                                                 .font(.system(size: 12))

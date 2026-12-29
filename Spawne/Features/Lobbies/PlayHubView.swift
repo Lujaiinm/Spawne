@@ -515,10 +515,12 @@ struct PlayHubView: View {
             ForEach(lobby.members.keys.sorted(), id: \.self) { memberID in
                 if let member = lobby.members[memberID] {
                     let role = memberID == lobby.ownerUID ? "Party leader · " : ""
-                    line(memberID == uid ? "You" : member.name,
-                         role + (member.isReady ? "Ready" : "In lobby"),
-                         icon: member.isReady ? "checkmark.circle.fill" : "person.crop.circle",
-                         trailing: "", color: member.isReady ? readyGreen : accent)
+                    PublicPlayerProfileLink(playerID: memberID, name: member.name) {
+                        line(memberID == uid ? "You" : member.name,
+                             role + (member.isReady ? "Ready" : "In lobby"),
+                             icon: member.isReady ? "checkmark.circle.fill" : "person.crop.circle",
+                             trailing: memberID == uid ? "" : "›", color: member.isReady ? readyGreen : accent)
+                    }
                 }
             }
 
@@ -828,8 +830,10 @@ private struct PartyChat: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(entries) { entry in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.authorID == uid ? "You" : entry.author)
-                                    .font(.footnote.bold()).foregroundStyle(PT.accent)
+                                PublicPlayerProfileLink(playerID: entry.authorID, name: entry.author) {
+                                    Text(entry.authorID == uid ? "You" : entry.author)
+                                        .font(.footnote.bold()).foregroundStyle(PT.accent)
+                                }
                                 Text(entry.text).font(.body).textSelection(.enabled)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)

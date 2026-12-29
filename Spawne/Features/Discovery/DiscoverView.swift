@@ -25,9 +25,9 @@ struct DiscoverView: View {
         "On hold",
         "Dropped"
     ]
-    init(favoritesOnly: Bool = false, gameName: String = "") {
+    init(favoritesOnly: Bool = false, gameName: String = "", showWishlist: Bool = false) {
         _searchText = State(initialValue: gameName)
-        _selectedTab = State(initialValue: favoritesOnly ? "Favorites" : "All games")
+        _selectedTab = State(initialValue: showWishlist ? "Wishlist" : (favoritesOnly ? "Favorites" : "All games"))
     }
 
     // MARK: Firebase states

@@ -67,6 +67,7 @@ struct ProfileView: View {
 
                             playerOverview
                             favoriteGames
+                            wishlist
                         }
                         .padding(.horizontal, 20)
                         .padding(.top, 20)
@@ -767,7 +768,7 @@ struct ProfileView: View {
             return "Open library to retry"
         }
 
-        guard let count = libraryGames?.count else {
+        guard let count = libraryGames?.filter({ $0.collection == "library" }).count else {
             return "Loading library…"
         }
 
@@ -787,7 +788,7 @@ struct ProfileView: View {
                 if let error {
                     continuation.finish(throwing: error)
                 } else if let snapshot {
-                    continuation.yield(DiscoverView.Game.ownedGames(from: snapshot))
+                    continuation.yield(DiscoverView.Game.fromLibrarySnapshot(snapshot))
                 }
             }
             defer { listener.remove() }
@@ -800,6 +801,29 @@ struct ProfileView: View {
             guard !Task.isCancelled else { return }
             libraryGames = nil
             libraryError = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var wishlist: some View {
+        if let games = libraryGames?.filter({ $0.collection == "wishlist" }), let first = games.first {
+            NavigationLink {
+                DiscoverView(showWishlist: true)
+            } label: {
+                HStack(spacing: 12) {
+                    PTIconTile(systemName: "bookmark.heart", tint: PT.accent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("My wishlist").font(.headline).foregroundStyle(PT.text)
+                        Text(games.count == 1 ? first.name : "\(games.count) saved games")
+                            .font(.subheadline).foregroundStyle(PT.textSecondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(PT.textSecondary)
+                }
+                .padding(16)
+                .ptCard()
+            }
+            .buttonStyle(.plain)
         }
     }
 
