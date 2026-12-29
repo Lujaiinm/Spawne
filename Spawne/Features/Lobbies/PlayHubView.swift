@@ -166,15 +166,7 @@ struct PlayHubView: View {
                 }
             }
 
-            HStack {
-                Text("Competition").font(.headline)
-                Spacer()
-                Button("View bracket ›") {
-                    activeDestination = .bracket
-                }
-                .font(.subheadline.bold())
-                .tint(accent)
-            }
+            Text("Competition").font(.headline)
 
             Button {
                 activeDestination = .bracket

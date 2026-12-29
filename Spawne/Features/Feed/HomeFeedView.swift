@@ -30,6 +30,8 @@ struct HomeFeedView: View {
     @State private var posts = FeedPost.samples
     @State private var isLoading = false
     @State private var feedError: String?
+    @State private var featuredTournament: TournamentModel?
+    @State private var tournamentsLoaded = false
 
     @State private var currentUserID: String?
     @State private var editingPost: FeedPost?
@@ -183,6 +185,7 @@ struct HomeFeedView: View {
             .task {
                 await loadPosts()
             }
+            .task { await watchTournamentCard() }
             .refreshable {
                 await loadPosts()
             }
@@ -799,9 +802,23 @@ struct HomeFeedView: View {
 
     // MARK: - Tournament
 
+    private func watchTournamentCard() async {
+        do {
+            _ = try await AuthService.shared.signInIfNeeded()
+            for try await events in ProfileAndTournamentService.shared.observeTournaments() {
+                let openEvents = events.filter { $0.acceptsRegistration }
+                featuredTournament = openEvents.first { ($0.scheduledAt ?? .distantPast) >= Date() }
+                    ?? openEvents.first { $0.scheduledAt == nil }
+                tournamentsLoaded = true
+            }
+        } catch {
+            featuredTournament = nil
+        }
+    }
+
     private var tournamentCard: some View {
         NavigationLink {
-            TournamentView()
+            TournamentView(initialTournamentID: featuredTournament?.id)
         } label: {
             ZStack(alignment: .leading) {
                 LinearGradient(
@@ -830,22 +847,22 @@ struct HomeFeedView: View {
                                 .fill(PT.theme.secondaryAccentColor)
                                 .frame(width: 6, height: 6)
 
-                            Text("WEEKLY TOURNAMENT")
+                            Text("TOURNAMENTS")
                                 .font(.system(size: 9, weight: .bold))
                                 .tracking(1.3)
                                 .foregroundColor(PT.theme.secondaryAccentColor)
                         }
 
-                        Text("Gulf Clash")
+                        Text(featuredTournament?.title ?? "Browse tournaments")
                             .font(.system(size: 23, weight: .bold))
                             .foregroundColor(.white)
 
-                        Text("Compete. Conquer. Claim your victory.")
+                        Text(featuredTournament?.scheduleLabel ?? (tournamentsLoaded ? "See events and brackets" : "Explore upcoming events"))
                             .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.75))
 
                         HStack(spacing: 7) {
-                            Text("Explore tournament")
+                            Text(featuredTournament == nil ? "View tournaments" : "View event")
                             Image(systemName: "arrow.right")
                         }
                         .font(.system(size: 11, weight: .bold))

@@ -1,11 +1,13 @@
 import Foundation
+import FirebaseFirestore
 
-nonisolated struct TournamentModel: Identifiable {
+nonisolated struct TournamentModel: Identifiable, Sendable {
     let id: String
     let title: String
     let gameTitle: String
     let mode: String
     let scheduleText: String
+    let scheduledAt: Date?
     let prizeOrXP: String
     let maxTeams: Int
     var registeredUserIds: [String]
@@ -22,6 +24,7 @@ nonisolated struct TournamentModel: Identifiable {
         gameTitle = data["gameTitle"] as? String ?? ""
         mode = data["mode"] as? String ?? ""
         scheduleText = data["scheduleText"] as? String ?? ""
+        scheduledAt = (data["scheduledAt"] as? Timestamp)?.dateValue()
         prizeOrXP = data["prizeOrXP"] as? String ?? ""
         maxTeams = data["maxTeams"] as? Int ?? (id == "gulf_clash" ? 160 : 32)
         registeredUserIds = data["registeredUserIds"] as? [String] ?? []
@@ -31,6 +34,24 @@ nonisolated struct TournamentModel: Identifiable {
         bracketEntrants = data["bracketEntrants"] as? [String] ?? []
         bracketScores = data["bracketScores"] as? [String: [Int]] ?? [:]
     }
+
+    static let scheduleTimeZone = TimeZone(secondsFromGMT: 3 * 3600) ?? .gmt
+
+    static func scheduleLabel(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        formatter.timeZone = scheduleTimeZone
+        return formatter.string(from: date) + " Bahrain time"
+    }
+
+    var scheduleLabel: String {
+        scheduledAt.map(Self.scheduleLabel(for:)) ?? (scheduleText.isEmpty ? "Time to be announced" : scheduleText)
+    }
+
+    var isCancelled: Bool { status.lowercased() == "cancelled" }
+
+    var canDelete: Bool { registeredUserIds.isEmpty && bracketEntrants.isEmpty && bracketScores.isEmpty }
 
     var matches: [BracketMatch] { BracketMatch.build(entrants: bracketEntrants.count, scores: bracketScores) }
 
