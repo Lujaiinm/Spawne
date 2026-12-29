@@ -8,7 +8,11 @@ struct SpawneMark: View {
             .resizable()
             .scaledToFit()
             .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: size * 0.23))
+            .shadow(
+                color: PT.adaptive(Color.purple.opacity(0.42), light: Color.purple.opacity(0.22)),
+                radius: size * 0.09,
+                y: size * 0.035
+            )
             .accessibilityHidden(true)
     }
 }
@@ -48,8 +52,8 @@ struct WelcomeView: View {
                 ScrollView {
                     VStack(spacing: 24) {
                         Spacer(minLength: 36)
-                        VStack(spacing: 18) {
-                            SpawneMark(size: 152)
+                        VStack(spacing: 6) {
+                            SpawneMark(size: min(220, geometry.size.width - 48))
                             Text("spawne")
                                 .font(.system(size: 64, weight: .black, design: .rounded))
                                 .tracking(-3)
@@ -63,7 +67,6 @@ struct WelcomeView: View {
                             Label("Log in / Register", systemImage: "arrow.right")
                                 .labelStyle(.titleAndIcon)
                                 .font(.headline)
-
                         }
                         .buttonStyle(SpawneAuthButtonStyle())
                     }

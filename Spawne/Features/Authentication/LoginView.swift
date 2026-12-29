@@ -41,17 +41,21 @@ struct LoginView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 12) {
-                    SpawneMark(size: 56)
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(mode.title)
+                            .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
 
-                    Text(mode.title)
-                        .font(.title2.bold())
-
-                    if mode == .linkGuest {
-                        Text("Add a login to keep your current profile, progress, and roles when you use another device.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if mode == .linkGuest {
+                            Text("Add a login to keep your current profile, progress, and roles when you use another device.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    SpawneMark(size: embedded ? 72 : 108)
                 }
 
                 if mode == .signIn || mode == .createAccount {
