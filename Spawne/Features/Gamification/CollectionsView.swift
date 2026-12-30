@@ -110,7 +110,8 @@ struct RewardsView: View {
     @State private var powerUpToBuy: PowerUp?
     @State private var petItemToBuy: PetAccessory?
     /// Shown only on the preview pet. Nothing is saved until the player buys it.
-    @State private var petItemToTry: PetAccessory?
+    /// One for each slot, so a full look can be tried on together.
+    @State private var petItemsToTry: [PetSlot: PetAccessory] = [:]
     @State private var notice: String?
     @State private var celebrate = 0
 
@@ -371,23 +372,22 @@ struct RewardsView: View {
 
     // MARK: Pet accessories
 
-    /// The accessory being tried on. Once it is owned, it is worn for real instead.
-    private var triedPetItem: PetAccessory? {
-        guard let item = petItemToTry, !store.petItems.contains(item.id) else { return nil }
-        return item
+    /// The accessories being tried on. Once one is owned, it is worn for real instead.
+    private var triedPetItems: [PetAccessory] {
+        PetSlot.allCases.compactMap { petItemsToTry[$0] }.filter { !store.petItems.contains($0.id) }
     }
 
     private var previewOutfit: [PetSlot: String] {
         var outfit = store.petOutfit
-        if let item = triedPetItem { outfit[item.slot] = item.id }
+        for item in triedPetItems { outfit[item.slot] = item.id }
         return outfit
     }
 
     private var petSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Pet accessories", detail: store.petStage == .egg
-                         ? "Tap to try them on. Your pet can wear them after it hatches on day 3"
-                         : "Tap to try one on, or to wear one you own")
+                         ? "Mix three: head, face and neck. Your pet can wear them after it hatches on day 3"
+                         : "Wear up to three at once: one on the head, face and neck")
 
             HStack {
                 Spacer()
@@ -396,7 +396,7 @@ struct RewardsView: View {
                 Spacer()
             }
 
-            if let item = triedPetItem {
+            ForEach(triedPetItems) { item in
                 tryOnBar(item)
             }
 
@@ -434,8 +434,9 @@ struct RewardsView: View {
             Spacer(minLength: 4)
 
             Button("Take off") {
-                withAnimation(.easeOut(duration: 0.2)) { petItemToTry = nil }
+                withAnimation(.easeOut(duration: 0.2)) { petItemsToTry[item.slot] = nil }
             }
+            .accessibilityLabel("Take off \(item.name)")
             .font(.system(size: 12, weight: .semibold))
             .buttonStyle(.bordered)
             .tint(PT.text)
@@ -454,17 +455,20 @@ struct RewardsView: View {
     private func petItemTile(_ item: PetAccessory) -> some View {
         let isOwned = store.petItems.contains(item.id)
         let isWorn = store.petOutfit[item.slot] == item.id
-        let isTrying = triedPetItem?.id == item.id
+        let isTrying = !isOwned && petItemsToTry[item.slot] == item
+        let place = item.slot.rawValue.capitalized
         let status = isTrying ? "Trying on" : isWorn ? "Wearing" : isOwned ? "Owned" : "\(item.cost.formatted()) SP"
         let highlight = isTrying ? PT.gold : PT.highlight
         let isActive = isTrying || isWorn
 
         return Button {
             if isOwned {
-                petItemToTry = nil
-                toggle(item)
+                // If a try-on covers the item that is worn, the first tap only removes the try-on.
+                let wasCovered = triedPetItems.contains { $0.slot == item.slot }
+                petItemsToTry[item.slot] = nil
+                if !(isWorn && wasCovered) { toggle(item) }
             } else {
-                withAnimation(.easeOut(duration: 0.2)) { petItemToTry = isTrying ? nil : item }
+                withAnimation(.easeOut(duration: 0.2)) { petItemsToTry[item.slot] = isTrying ? nil : item }
             }
         } label: {
             VStack(spacing: 6) {
@@ -477,8 +481,10 @@ struct RewardsView: View {
                     .foregroundColor(PT.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(status)
+                Text("\(place) · \(status)")
                     .font(.system(size: 10, weight: isActive ? .bold : .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .foregroundColor(isActive ? highlight : PT.textSecondary)
             }
             .padding(8)
@@ -487,7 +493,7 @@ struct RewardsView: View {
         }
         .buttonStyle(.plain)
         .disabled(!store.isReady || store.isUpdatingReward)
-        .accessibilityLabel("\(item.name), \(status)")
+        .accessibilityLabel("\(item.name), \(place), \(status)")
         .accessibilityHint(isOwned ? "Puts it on or takes it off." : "Shows it on your pet before you buy.")
     }
 
