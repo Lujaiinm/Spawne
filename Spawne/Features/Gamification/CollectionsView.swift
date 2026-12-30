@@ -109,6 +109,8 @@ struct RewardsView: View {
     @State private var confirmShield = false
     @State private var powerUpToBuy: PowerUp?
     @State private var petItemToBuy: PetAccessory?
+    /// Shown only on the preview pet. Nothing is saved until the player buys it.
+    @State private var petItemToTry: PetAccessory?
     @State private var notice: String?
     @State private var celebrate = 0
 
@@ -369,17 +371,33 @@ struct RewardsView: View {
 
     // MARK: Pet accessories
 
+    /// The accessory being tried on. Once it is owned, it is worn for real instead.
+    private var triedPetItem: PetAccessory? {
+        guard let item = petItemToTry, !store.petItems.contains(item.id) else { return nil }
+        return item
+    }
+
+    private var previewOutfit: [PetSlot: String] {
+        var outfit = store.petOutfit
+        if let item = triedPetItem { outfit[item.slot] = item.id }
+        return outfit
+    }
+
     private var petSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("Pet accessories", detail: store.petStage == .egg
-                         ? "Your pet can wear these after it hatches on day 3"
-                         : "Tap one you own to put it on or take it off")
+                         ? "Tap to try them on. Your pet can wear them after it hatches on day 3"
+                         : "Tap to try one on, or to wear one you own")
 
             HStack {
                 Spacer()
                 StreakPetView(stage: store.petStage == .egg ? .hatchling : store.petStage, mood: .happy,
-                              outfit: store.petOutfit, size: 150)
+                              outfit: previewOutfit, size: 150)
                 Spacer()
+            }
+
+            if let item = triedPetItem {
+                tryOnBar(item)
             }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
@@ -400,37 +418,77 @@ struct RewardsView: View {
         }
     }
 
+    private func tryOnBar(_ item: PetAccessory) -> some View {
+        let missing = item.cost - store.points
+
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Trying on: \(item.name)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(PT.text)
+                Text(missing > 0 ? "You need \(missing.formatted()) more SP" : "Only you can see this preview")
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("Take off") {
+                withAnimation(.easeOut(duration: 0.2)) { petItemToTry = nil }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .buttonStyle(.bordered)
+            .tint(PT.text)
+
+            Button("\(item.cost.formatted()) SP") { petItemToBuy = item }
+                .font(.system(size: 12, weight: .bold))
+                .buttonStyle(.borderedProminent)
+                .tint(PT.accent)
+                .disabled(missing > 0 || !store.isReady || store.isUpdatingReward)
+                .accessibilityLabel("Buy \(item.name) for \(item.cost) points")
+        }
+        .padding(12)
+        .ptCard(radius: 16, stroke: PT.gold.opacity(0.5))
+    }
+
     private func petItemTile(_ item: PetAccessory) -> some View {
         let isOwned = store.petItems.contains(item.id)
         let isWorn = store.petOutfit[item.slot] == item.id
-        let canAfford = store.points >= item.cost
-        let status = isWorn ? "Wearing" : isOwned ? "Owned" : "\(item.cost.formatted()) SP"
+        let isTrying = triedPetItem?.id == item.id
+        let status = isTrying ? "Trying on" : isWorn ? "Wearing" : isOwned ? "Owned" : "\(item.cost.formatted()) SP"
+        let highlight = isTrying ? PT.gold : PT.highlight
+        let isActive = isTrying || isWorn
 
         return Button {
-            if isOwned { toggle(item) } else { petItemToBuy = item }
+            if isOwned {
+                petItemToTry = nil
+                toggle(item)
+            } else {
+                withAnimation(.easeOut(duration: 0.2)) { petItemToTry = isTrying ? nil : item }
+            }
         } label: {
             VStack(spacing: 6) {
                 Image(item.imageName)
                     .resizable()
                     .scaledToFit()
                     .frame(height: 74)
-                    .opacity(isOwned || canAfford ? 1 : 0.4)
                 Text(item.name)
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(PT.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Text(status)
-                    .font(.system(size: 10, weight: isWorn ? .bold : .regular))
-                    .foregroundColor(isWorn ? PT.highlight : PT.textSecondary)
+                    .font(.system(size: 10, weight: isActive ? .bold : .regular))
+                    .foregroundColor(isActive ? highlight : PT.textSecondary)
             }
             .padding(8)
             .frame(maxWidth: .infinity)
-            .ptCard(radius: 16, stroke: isWorn ? PT.highlight.opacity(0.7) : PT.stroke)
+            .ptCard(radius: 16, stroke: isActive ? highlight.opacity(0.7) : PT.stroke)
         }
         .buttonStyle(.plain)
-        .disabled(!store.isReady || store.isUpdatingReward || (!isOwned && !canAfford))
+        .disabled(!store.isReady || store.isUpdatingReward)
         .accessibilityLabel("\(item.name), \(status)")
+        .accessibilityHint(isOwned ? "Puts it on or takes it off." : "Shows it on your pet before you buy.")
     }
 
     // MARK: Streak Shield

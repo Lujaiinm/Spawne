@@ -34,7 +34,8 @@ Below, TODAY means the number of the demo day. All values must be of type **numb
    Lock in: the egg hatches, the pet is happy, and the score is doubled.
 3. **Second Chance.** On the result, tap Retry on the wrong question. The correct answer is still hidden.
    A right retry adds the missing points; a wrong one shows the answers.
-4. **Accessories.** In Rewards buy the Ghutra. The pet wears it. Tap it again to take it off.
+4. **Accessories.** In Rewards tap the Royal Crown to try it on, then tap the Ghutra to compare. Buy the
+   Ghutra: the pet wears it for real. Tap it again to take it off.
 5. **Profile and friends.** Show your profile, then open your profile from the friend's account: same
    pet, same streak number.
 6. **Later stages.** Set `streakCount` to 7, 14, 30 and 60 one after the other. The pet and flame change live.
