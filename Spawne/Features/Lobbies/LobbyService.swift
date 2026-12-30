@@ -11,6 +11,18 @@ import FirebaseFirestore
 struct LobbyMember: Codable {
     var name: String
     var isReady: Bool
+
+    private nonisolated enum CodingKeys: String, CodingKey { case name, isReady }
+}
+
+extension LobbyMember {
+    /// Older builds could save a member without a name. Fill the gap so the lobby still loads
+    /// and its players can leave it.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? "Player"
+        isReady = try values.decodeIfPresent(Bool.self, forKey: .isReady) ?? false
+    }
 }
 
 struct PartyLobby: Codable, Identifiable {
@@ -84,12 +96,13 @@ struct LobbyService {
         let lobby = db.collection("lobbies").document()
         let slot = partySlot(for: uid)
         let user = db.collection("users").document(uid)
+        let lobbies = db.collection("lobbies")
 
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let currentSlot = try transaction.getDocument(slot)
                 let memberName = try PlayerIdentity.read(transaction, user: user, fallback: playerName)
-                guard !currentSlot.exists else {
+                guard try Self.activeRoomID(transaction, slot: currentSlot, lobbies: lobbies, uid: uid) == nil else {
                     throw LobbyError.alreadyInLobby
                 }
 
@@ -130,11 +143,13 @@ struct LobbyService {
         let lobby = db.collection("lobbies").document(id)
         let slot = partySlot(for: uid)
         let user = db.collection("users").document(uid)
+        let lobbies = db.collection("lobbies")
 
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let currentSlot = try transaction.getDocument(slot)
                 let memberName = try PlayerIdentity.read(transaction, user: user, fallback: playerName)
+                let activeID = try Self.activeRoomID(transaction, slot: currentSlot, lobbies: lobbies, uid: uid)
                 let room = try transaction.getDocument(lobby)
 
                 guard let data = room.data(),
@@ -145,8 +160,7 @@ struct LobbyService {
                     throw LobbyError.lobbyUnavailable
                 }
 
-                if currentSlot.exists,
-                   currentSlot.data()?["roomId"] as? String != id {
+                if let activeID, activeID != id {
                     throw LobbyError.alreadyInLobby
                 }
 
@@ -159,7 +173,7 @@ struct LobbyService {
                     transaction.updateData(["members": members], forDocument: lobby)
                 }
 
-                if !currentSlot.exists {
+                if currentSlot.data()?["roomId"] as? String != id {
                     transaction.setData(["roomId": id], forDocument: slot)
                 }
 
@@ -169,6 +183,17 @@ struct LobbyService {
                 return nil
             }
         }
+    }
+
+    /// A slot can outlive its lobby. It only counts while that lobby still lists the player,
+    /// otherwise they would be told to leave a lobby that no longer exists.
+    nonisolated private static func activeRoomID(_ transaction: Transaction, slot: DocumentSnapshot,
+                                                 lobbies: CollectionReference, uid: String) throws -> String? {
+        guard let roomID = slot.data()?["roomId"] as? String,
+              !roomID.isEmpty, !roomID.contains("/") else { return nil }
+        let room = try transaction.getDocument(lobbies.document(roomID))
+        let members = room.data()?["members"] as? [String: Any]
+        return members?[uid] == nil ? nil : roomID
     }
 
     private func partySlot(for uid: String) -> DocumentReference {
@@ -190,9 +215,19 @@ extension LobbyService {
         }
 
         let lobby = db.collection("lobbies").document(lobbyID)
-        let readyField = FieldPath(["members", uid, "isReady"])
 
-        try await lobby.updateData([readyField: isReady])
+        // Checked in a transaction: a tap that lands just after leaving would otherwise add back
+        // a member with no name, and that broke the lobby list for everyone.
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let members = try transaction.getDocument(lobby).data()?["members"] as? [String: Any]
+                guard members?[uid] != nil else { throw LobbyError.lobbyUnavailable }
+                transaction.updateData([FieldPath(["members", uid, "isReady"]): isReady], forDocument: lobby)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
     }
 
     func leaveLobby(id: String) async throws {
@@ -218,22 +253,21 @@ extension LobbyService {
 
                 let snapshot = try transaction.getDocument(lobby)
 
-                guard let data = snapshot.data(),
-                      data["kind"] as? String == "party",
-                      let owner = data["ownerUID"] as? String,
-                      var members = data["members"] as? [String: [String: Any]],
-                      members.removeValue(forKey: uid) != nil else {
-                    throw LobbyError.lobbyUnavailable
-                }
-
-                if let nextMember = members.keys.sorted().first {
-                    let newOwner = owner == uid ? nextMember : owner
-                    transaction.updateData([
-                        "members": members,
-                        "ownerUID": newOwner
-                    ], forDocument: lobby)
-                } else {
-                    transaction.deleteDocument(lobby)
+                // If the lobby has already gone, clearing the slot is all that is left to do.
+                if let data = snapshot.data(),
+                   data["kind"] as? String == "party",
+                   let owner = data["ownerUID"] as? String,
+                   var members = data["members"] as? [String: [String: Any]],
+                   members.removeValue(forKey: uid) != nil {
+                    if let nextMember = members.keys.sorted().first {
+                        let newOwner = owner == uid ? nextMember : owner
+                        transaction.updateData([
+                            "members": members,
+                            "ownerUID": newOwner
+                        ], forDocument: lobby)
+                    } else {
+                        transaction.deleteDocument(lobby)
+                    }
                 }
 
                 transaction.deleteDocument(slot)
@@ -260,19 +294,12 @@ extension LobbyService {
 
                 guard let snapshot else { return }
 
-                do {
-                    let lobbies = try snapshot.documents.map { document in
-                        try document.data(as: PartyLobby.self)
-                    }
+                // Skip a lobby that cannot be read instead of hiding every other lobby.
+                let lobbies = snapshot.documents
+                    .compactMap { try? $0.data(as: PartyLobby.self) }
+                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
-                    let sorted = lobbies.sorted {
-                        $0.name.localizedStandardCompare($1.name) == .orderedAscending
-                    }
-
-                    onChange(.success(sorted))
-                } catch {
-                    onChange(.failure(error))
-                }
+                onChange(.success(lobbies))
             }
     }
 }

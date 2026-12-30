@@ -16,7 +16,7 @@ struct FriendsListView: View {
 
     init(onJoin: ((String) -> Void)? = nil,
          onMessage: ((String) -> Void)? = nil,
-         showsBackButton: Bool = false, initialFilter: SocialListFilter = .friends) {
+         showsBackButton: Bool = false, initialFilter: SocialListFilter = .discover) {
         self.onJoin = onJoin
         self.onMessage = onMessage
         self.showsBackButton = showsBackButton
@@ -39,12 +39,11 @@ struct FriendsListView: View {
     }
     @State private var removalPlayer: Player?
     @State private var search = ""
-    @State private var filter: SocialListFilter = .friends
+    @State private var filter: SocialListFilter
     @StateObject private var follow = FollowService()
     @State private var feedback: String?
     @State private var sharingCard = false
     @State private var confirmSharing = false
-    @State private var shareNotice: String?
 
     private var friends: [Player] { social.players.filter { social.connections[$0.id] == .friend } }
     private var requests: [Player] { social.players.filter { social.connections[$0.id] == .incoming } }
@@ -142,7 +141,7 @@ struct FriendsListView: View {
                             Button("Retry") { follow.retry() }.buttonStyle(.bordered)
                         }
                     }
-                    if filter == .discover { shareCardPanel }
+                    if filter == .discover, !social.hasSharedCard { shareCardPanel }
                     if results.isEmpty {
                         emptyState
                     } else if filter == .friends {
@@ -164,7 +163,12 @@ struct FriendsListView: View {
             .padding(16).frame(maxWidth: 580).frame(maxWidth: .infinity)
         }
         .onAppear { social.start(); follow.start() }
-        .onDisappear { social.stop(); follow.stop(); shareNotice = nil }
+        .onDisappear {
+            social.stop(); follow.stop()
+            // The Social tab always opens on Discover. Closing a chat, lobby or profile returns to the same list.
+            let isShowingPlayer = chatFriend != nil || lobbyFriend != nil || profilePlayer != nil
+            if !showsBackButton, !isShowingPlayer { filter = .discover }
+        }
         .sheet(item: $profilePlayer) { player in
             PublicPlayerProfileView(playerID: player.id)
         }
@@ -194,12 +198,12 @@ struct FriendsListView: View {
         }
         .background(background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .confirmationDialog(social.hasSharedCard ? "Refresh your public player card?" : "Share your public player card?",
+        .confirmationDialog("Share your public player card?",
                             isPresented: $confirmSharing, titleVisibility: .visible) {
-            Button(social.hasSharedCard ? "Refresh card" : "Share card") { publishCard() }
+            Button("Share card") { publishCard() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Signed-in Spawne players can find your name, gamertag and activity shown on your card. Your private profile document is not shared.")
+            Text("Signed-in players will be able to find you by name and gamertag. They can also see your status, unless you limit it in Activity status on your profile.")
         }
         .alert("Social", isPresented: Binding(get: { feedback != nil }, set: { if !$0 { feedback = nil } })) {
             Button("OK", role: .cancel) { feedback = nil }
@@ -239,25 +243,22 @@ struct FriendsListView: View {
                 .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(filter == item ? accent.opacity(0.25) : card, in: RoundedRectangle(cornerRadius: 10))
-                .foregroundStyle(filter == item ? accent : PT.text)
+                .foregroundStyle(filter == item ? PT.highlight : PT.text)
         }.buttonStyle(.plain)
         .accessibilityAddTraits(filter == item ? .isSelected : [])
     }
 
     private var shareCardPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(social.hasSharedCard ? "Your player card is shared" : "Make your player card discoverable",
-                  systemImage: social.hasSharedCard ? "checkmark.seal" : "person.crop.rectangle")
+            Label("Let other players find you", systemImage: "person.crop.rectangle")
                 .font(.subheadline.bold())
-            Text(social.hasSharedCard ? "Refresh your player card after changing your name, gamertag or activity."
-                 : "Share your name, gamertag and activity so other signed-in players can find you. Sharing is required before you send requests or follow players.")
+            Text("Share your player card once to add friends and follow players. It updates when you change your name or gamertag.")
                 .font(.footnote).foregroundStyle(.secondary)
             if sharingCard { ProgressView("Saving card…") }
             else {
-                Button(social.hasSharedCard ? "Refresh player card" : "Share my player card") { confirmSharing = true }
-                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.white).controlSize(.large)
+                Button("Share my player card") { confirmSharing = true }
+                    .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(PT.onAccent).controlSize(.large)
             }
-            if let shareNotice { Text(shareNotice).font(.caption).foregroundStyle(.green) }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(card, in: RoundedRectangle(cornerRadius: 16))
     }
@@ -265,13 +266,10 @@ struct FriendsListView: View {
     private func publishCard() {
         guard !sharingCard, social.isReady else { return }
         sharingCard = true
-        shareNotice = nil
         Task {
             defer { sharingCard = false }
-            do {
-                try await social.sharePlayerCard()
-                shareNotice = "Your public player card was saved."
-            } catch is CancellationError { }
+            do { try await social.sharePlayerCard() }
+            catch is CancellationError { }
             catch { feedback = error.localizedDescription }
         }
     }
@@ -441,7 +439,7 @@ struct FriendsListView: View {
                 } else {
                     Image(systemName: "gamecontroller")
                         .font(.headline)
-                        .foregroundStyle(accent)
+                        .foregroundStyle(PT.highlight)
                         .frame(width: 44, height: 44)
                         .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
                         .contentShape(Rectangle())
@@ -476,7 +474,7 @@ struct FriendsListView: View {
             .minimumScaleFactor(0.8)
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(primary ? .white : accent)
+            .foregroundStyle(primary ? PT.onAccent : PT.highlight)
             .background(primary ? accent : accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
             .contentShape(Rectangle())
     }
@@ -507,7 +505,7 @@ private struct FriendConversation: View {
             .multilineTextAlignment(.center)
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.black.ignoresSafeArea())
+            .background(PT.bg.ignoresSafeArea())
             .task(id: attempt) { await openChat() }
         }
     }
