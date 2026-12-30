@@ -164,10 +164,7 @@ struct MessagesView: View {
 
     @ObservedObject private var inbox = InboxStore.shared
 
-    @State private var chats: [ChatThread] = []
     @State private var userId: String?
-    @State private var reloadID = UUID()
-    @State private var isLoading = true
     @State private var errorMessage = ""
     @State private var composer: ChatComposerMode?
     @State private var selectedChat: ChatThread?
@@ -185,8 +182,8 @@ struct MessagesView: View {
     private var isSearching: Bool { !searchTerm.isEmpty }
 
     private var visibleChats: [ChatThread] {
-        guard let userId, isSearching else { return chats }
-        return chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(searchTerm) }
+        guard let userId, isSearching else { return inbox.chats }
+        return inbox.chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(searchTerm) }
     }
 
     private var matchingPlayers: [ChatMember] {
@@ -209,8 +206,11 @@ struct MessagesView: View {
                             Text(errorMessage)
                                 .font(.system(size: 14))
                                 .foregroundColor(.red)
-                            Button("Retry inbox") { reloadID = UUID() }
-                                .foregroundColor(ChatPalette.accentText)
+                        }
+                        if !inbox.chatError.isEmpty {
+                            Text(inbox.chatError).font(.footnote).foregroundStyle(PT.danger)
+                            Button("Retry inbox") { inbox.retryChats() }
+                                .font(.footnote)
                         }
                         if !inbox.errorMessage.isEmpty {
                             Text(inbox.errorMessage).font(.footnote).foregroundStyle(ChatPalette.muted)
@@ -219,7 +219,7 @@ struct MessagesView: View {
                                 .foregroundColor(ChatPalette.accentText)
                         }
 
-                        if !isSearching || isLoading || !visibleChats.isEmpty {
+                        if !isSearching || inbox.isLoadingChats || !visibleChats.isEmpty {
                             recentSection
                         }
                         if isSearching {
@@ -265,34 +265,12 @@ struct MessagesView: View {
                 requestedChatID = nil
             }
         }
-        .task(id: reloadID) {
-            await loadInbox()
+        .task {
+            userId = try? await AuthService.shared.signInIfNeeded()
+            inbox.start()
         }
         .task(id: isSearching) {
             if isSearching { await loadDirectory() }
-        }
-    }
-
-    // MARK: Firebase - Load inbox
-
-    private func loadInbox() async {
-        errorMessage = ""
-        isLoading = chats.isEmpty
-        do {
-            let uid = try await AuthService.shared.signInIfNeeded()
-            guard !Task.isCancelled else { return }
-            userId = uid
-            for await result in ChatService.shared.conversations(for: uid) {
-                guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
-                isLoading = false
-                switch result {
-                case .success(let threads): chats = threads
-                case .failure(let error): errorMessage = error.friendlyDescription(action: "load messages")
-                }
-            }
-        } catch {
-            errorMessage = error.friendlyDescription(action: "load messages")
-            isLoading = false
         }
     }
 
@@ -472,7 +450,7 @@ struct MessagesView: View {
                 .foregroundColor(PT.text)
                 .padding(.bottom, 14)
 
-            if isLoading {
+            if inbox.isLoadingChats {
                 ProgressView()
                     .tint(ChatPalette.muted)
                     .frame(maxWidth: .infinity)
@@ -512,7 +490,7 @@ struct MessagesView: View {
 
     private func threadRow(_ chat: ChatThread, userId: String) -> some View {
         let title = chat.title(for: userId)
-        let unread = chat.unreadCount(for: userId)
+        let unread = inbox.unreadCount(for: chat)
 
         return VStack(spacing: 0) {
             HStack(spacing: 16) {

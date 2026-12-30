@@ -17,6 +17,7 @@ nonisolated struct ChatThread: Identifiable, Codable {
     var lastSenderId: String
     var lastSenderName: String
     var lastMessageAt: Date?
+    var lastMessageId: String? = nil
     var unreadCounts: [String: Int]
 
     func otherMemberIds(for userId: String) -> [String] {

@@ -33,6 +33,9 @@ extension Error {
 final class InboxStore: ObservableObject {
     static let shared = InboxStore()
 
+    @Published private(set) var chats: [ChatThread] = []
+    @Published private(set) var isLoadingChats = true
+    @Published private(set) var chatError = ""
     @Published private(set) var history: [NotificationItem] = []
     @Published private(set) var unread: [NotificationItem] = []
     @Published private(set) var isLoading = true
@@ -41,10 +44,35 @@ final class InboxStore: ObservableObject {
     @Published var toast: ToastData?
     @Published var pendingChatId: String?
 
-    var unreadNotifications: Int { unread.count }
+    var visibleUnread: [NotificationItem] { unread + missingChatAlerts }
+    var unreadNotifications: Int { visibleUnread.count }
+
+    func unreadCount(for chat: ChatThread) -> Int {
+        guard let chatID = chat.id else { return 0 }
+        return visibleUnread.lazy.filter { $0.chatId == chatID }.count
+    }
+
+    // Older messages can have a thread badge but no corresponding alert.
+    private var missingChatAlerts: [NotificationItem] {
+        guard let userID else { return [] }
+        let knownIDs = Set((history + unread).compactMap(\.id))
+        let knownChats = Set((history + unread).compactMap(\.chatId))
+        return chats.compactMap { chat in
+            guard let chatID = chat.id, chat.unreadCount(for: userID) > 0,
+                  !chat.lastMessage.isEmpty, chat.lastSenderId != userID,
+                  chat.lastMessageId.map({ !knownIDs.contains($0) }) ?? !knownChats.contains(chatID),
+                  !unread.contains(where: { $0.chatId == chatID }) else { return nil }
+
+            var item = NotificationItem(category: .friends, title: chat.title(for: userID),
+                                        body: chat.lastMessage, chatId: chatID, createdAt: chat.lastMessageAt)
+            item.id = "thread-preview-" + chatID
+            return item
+        }
+    }
     var activeChatId: String?
 
     private var userID: String?
+    private var chatTask: Task<Void, Never>?
     private var historyListener: ListenerRegistration?
     private var unreadListener: ListenerRegistration?
     private var generation = UUID()
@@ -65,6 +93,7 @@ final class InboxStore: ObservableObject {
         guard historyListener == nil, unreadListener == nil else { return }
         userID = id
         let session = generation
+        if chatTask == nil { watchChats(id, session: session) }
 
         historyListener = NotificationService.shared.listen(userId: id, unreadOnly: false) { [weak self] items, _ in
             guard let self, self.isCurrent(session) else { return }
@@ -78,6 +107,27 @@ final class InboxStore: ObservableObject {
         } onError: { [weak self] error in self?.fail(error, session: session) }
     }
 
+    private func watchChats(_ userID: String, session: UUID) {
+        isLoadingChats = chats.isEmpty
+        chatError = ""
+        chatTask = Task {
+            for await result in ChatService.shared.conversations(for: userID) {
+                guard !Task.isCancelled, isCurrent(session) else { return }
+                isLoadingChats = false
+                switch result {
+                case .success(let threads): chats = threads
+                case .failure(let error): chatError = error.friendlyDescription(action: "load messages")
+                }
+            }
+        }
+    }
+
+    func retryChats() {
+        guard let userID, isCurrent(generation) else { return }
+        chatTask?.cancel()
+        watchChats(userID, session: generation)
+    }
+
     func retry() {
         disconnect()
         errorMessage = ""
@@ -88,6 +138,9 @@ final class InboxStore: ObservableObject {
     func stop() {
         disconnect()
         userID = nil
+        chats = []
+        isLoadingChats = true
+        chatError = ""
         history = []
         unread = []
         errorMessage = ""
@@ -106,7 +159,12 @@ final class InboxStore: ObservableObject {
         let session = generation
         defer { if isCurrent(session) { markingAllRead = false } }
         do {
+            let fallbackChatIDs = missingChatAlerts.compactMap(\.chatId)
             try await NotificationService.shared.markAllAsRead(userId: userID)
+            for chatID in fallbackChatIDs {
+                guard isCurrent(session) else { return }
+                try await ChatService.shared.markAsRead(chatId: chatID, userId: userID)
+            }
         } catch {
             if isCurrent(session) { errorMessage = error.friendlyDescription(action: "mark notifications as read") }
         }
@@ -115,6 +173,7 @@ final class InboxStore: ObservableObject {
     func open(_ item: NotificationItem) {
         guard let userID, isCurrent(generation) else { return }
         if let chatId = item.chatId { pendingChatId = chatId }
+        if item.id?.hasPrefix("thread-preview-") == true { return }
         let session = generation
         Task {
             do {
@@ -184,13 +243,14 @@ final class InboxStore: ObservableObject {
 
     private func fail(_ error: Error, session: UUID) {
         guard isCurrent(session) else { return }
-        disconnect()
         isLoading = false
         errorMessage = error.friendlyDescription(action: "load notifications")
     }
 
     private func disconnect() {
         generation = UUID()
+        chatTask?.cancel()
+        chatTask = nil
         historyListener?.remove()
         unreadListener?.remove()
         historyListener = nil
