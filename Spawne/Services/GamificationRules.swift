@@ -35,6 +35,22 @@ nonisolated enum GamificationRules {
         String(day)
     }
 
+    /// A time of day on a Spawne day, used for the streak reminder.
+    static func date(forDay day: Int, minuteOfDay: Int) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(Int64(day) * secondsPerDay - dayOffsetSeconds + Int64(minuteOfDay) * 60))
+    }
+
+    /// The last six hours before the next Drop, when an unplayed streak is in danger.
+    static func isLastHours(at date: Date) -> Bool {
+        nextDropDate(after: date).timeIntervalSince(date) <= 6 * 60 * 60
+    }
+
+    static let bahrainCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: Int(dayOffsetSeconds)) ?? .gmt
+        return calendar
+    }()
+
     private static func floorDivide(_ value: Int64, _ divisor: Int64) -> Int64 {
         let quotient = value / divisor
         return (value % divisor < 0) ? quotient - 1 : quotient
@@ -43,7 +59,8 @@ nonisolated enum GamificationRules {
     // MARK: Questions
 
     static let questionsPerDrop = 3
-    /// Number of answer-key documents in `dailyDropKeys` ("0" ... "13").
+    /// Number of built-in answer-key documents in `dailyDropKeys` ("0" ... "13").
+    /// Days with API questions have their own key, named after the day.
     static let bankSlots = 14
     static let answerLetters = ["A", "B", "C", "D"]
 
@@ -53,11 +70,6 @@ nonisolated enum GamificationRules {
 
     static func isValidAnswerSet(_ answers: [String]) -> Bool {
         answers.count == questionsPerDrop && answers.allSatisfy { answerLetters.contains($0) }
-    }
-
-    static func correctness(answers: [String], key: [String]) -> [Bool]? {
-        guard isValidAnswerSet(answers), key.count == questionsPerDrop else { return nil }
-        return zip(answers, key).map { $0 == $1 }
     }
 
     // MARK: Scoring
@@ -81,6 +93,11 @@ nonisolated enum GamificationRules {
     /// Always a whole number: the base score is a multiple of 10 and each step is 20%.
     static func score(correctCount: Int, streak: Int) -> Int {
         baseScore(correctCount: correctCount) * multiplierPercent(streak: streak) / 100
+    }
+
+    /// Double Points doubles the finished score. Matches `validPoints` in the rules.
+    static func score(correctCount: Int, multiplier: Int, doublePoints: Bool) -> Int {
+        baseScore(correctCount: correctCount) * multiplier / 100 * (doublePoints ? 2 : 1)
     }
 
     static var maximumDailyScore: Int {
@@ -138,6 +155,21 @@ nonisolated enum GamificationRules {
         streakState(lastDropDay: lastDropDay, recordedStreak: recordedStreak, shields: shields, today: today) == .none
             ? 0
             : max(recordedStreak, 0)
+    }
+
+    /// The days on which the player should be reminded to play. A Streak Shield covers one
+    /// missed day, so with a shield there is a second, final day.
+    static func reminderDays(lastDropDay: Int?, recordedStreak: Int, shields: Int, today: Int) -> [Int] {
+        let state = streakState(lastDropDay: lastDropDay, recordedStreak: recordedStreak, shields: shields, today: today)
+        switch state {
+        case .none:
+            return []
+        case .protectedByShield:
+            return [today]
+        case .playedToday, .continuesToday:
+            let first = (lastDropDay ?? today) + 1
+            return shields > 0 ? [first, first + 1] : [first]
+        }
     }
 
     /// One Daily Drop per Spawne day; a later day can never be replaced by an earlier one.

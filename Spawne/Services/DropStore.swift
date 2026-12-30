@@ -22,6 +22,9 @@ nonisolated enum DropStoreError: LocalizedError {
     case answerKeyUnavailable
     case rewardInProgress
     case shieldLimitReached
+    case powerUpLimitReached
+    case powerUpUnavailable
+    case questionsChanged
 
     var errorDescription: String? {
         switch self {
@@ -48,13 +51,19 @@ nonisolated enum DropStoreError: LocalizedError {
         case .dateUnavailable:
             return "Your last Daily Drop was recorded on a later day. Check your device date and time."
         case .clockMismatch:
-            return "Spawne's server did not accept today's date from this device. Turn on Settings > General > Date & Time > Set Automatically, then try again."
+            return "Spawne's server did not accept this Drop. If your date is wrong, turn on Settings > General > Date & Time > Set Automatically, then try again."
         case .answerKeyUnavailable:
             return "Today's answers are not available yet. Your answers are saved and will be scored automatically."
         case .rewardInProgress:
             return "A reward update is already in progress."
         case .shieldLimitReached:
             return "You can hold up to \(GamificationRules.maxShields) Streak Shields."
+        case .powerUpLimitReached:
+            return "You can hold up to \(PowerUp.limit) of each power-up."
+        case .powerUpUnavailable:
+            return "This power-up can't be used right now. Nothing was taken from you."
+        case .questionsChanged:
+            return "Today's questions were just updated. Please answer the new ones."
         }
     }
 }
@@ -77,7 +86,11 @@ nonisolated enum FirestoreValue {
 
 /// One day's Daily Drop, stored at `users/{uid}/dailyDrops/{day}`.
 /// Created with the locked answers, then scored once against the server's answer key.
-nonisolated struct DailyDropRecord: Equatable {
+/// A Second Chance may correct one wrong answer before the day is finished (`revealed`).
+nonisolated struct DailyDropRecord: Equatable, Sendable {
+    /// Which questions were answered. Saved as text; records from older versions have none.
+    nonisolated enum Source: String, Sendable { case api, bank }
+
     let day: Int
     let answers: [String]
     let scored: Bool
@@ -87,9 +100,17 @@ nonisolated struct DailyDropRecord: Equatable {
     let streak: Int
     let multiplier: Int
     let shieldUsed: Bool
+    let source: Source?
+    let doublePoints: Bool
+    let retryQuestion: Int?
+    let retryAnswer: String?
+    let retryCorrect: Bool
+    let revealed: Bool
 
     init(day: Int, answers: [String], scored: Bool = false, correct: [Bool] = [], correctCount: Int = 0,
-         score: Int = 0, streak: Int = 0, multiplier: Int = 100, shieldUsed: Bool = false) {
+         score: Int = 0, streak: Int = 0, multiplier: Int = 100, shieldUsed: Bool = false,
+         source: Source? = nil, doublePoints: Bool = false, retryQuestion: Int? = nil,
+         retryAnswer: String? = nil, retryCorrect: Bool = false, revealed: Bool = false) {
         self.day = day
         self.answers = answers
         self.scored = scored
@@ -99,6 +120,12 @@ nonisolated struct DailyDropRecord: Equatable {
         self.streak = streak
         self.multiplier = multiplier
         self.shieldUsed = shieldUsed
+        self.source = source
+        self.doublePoints = doublePoints
+        self.retryQuestion = retryQuestion
+        self.retryAnswer = retryAnswer
+        self.retryCorrect = retryCorrect
+        self.revealed = revealed
     }
 
     init?(data: [String: Any]) {
@@ -113,11 +140,21 @@ nonisolated struct DailyDropRecord: Equatable {
             score: FirestoreValue.int(data["score"]) ?? 0,
             streak: FirestoreValue.int(data["streak"]) ?? 0,
             multiplier: FirestoreValue.int(data["multiplier"]) ?? 100,
-            shieldUsed: data["shieldUsed"] as? Bool ?? false
+            shieldUsed: data["shieldUsed"] as? Bool ?? false,
+            source: (data["source"] as? String).flatMap(Source.init(rawValue:)),
+            doublePoints: data["doublePoints"] as? Bool ?? false,
+            retryQuestion: FirestoreValue.int(data["retryQuestion"]),
+            retryAnswer: data["retryAnswer"] as? String,
+            retryCorrect: data["retryCorrect"] as? Bool ?? false,
+            revealed: data["revealed"] as? Bool ?? false
         )
     }
 
     var isPerfect: Bool { scored && correctCount == GamificationRules.questionsPerDrop }
+    /// A Second Chance was used but its result is not saved yet.
+    var isRetryPending: Bool { retryQuestion != nil && !revealed }
+    /// The player can still use a Second Chance, so the correct answers stay hidden.
+    var canRetry: Bool { scored && !isPerfect && source != nil && retryQuestion == nil && !revealed }
 }
 
 // MARK: - Daily Drop and rewards store
@@ -128,6 +165,8 @@ nonisolated struct DailyDropRecord: Equatable {
 /// Firestore transaction that the security rules in `firebase/gamification.rules.fragment`
 /// re-check on the server: the day comes from the server clock, the answers are compared
 /// with a server-only key, and prices come from the rules, not from this file.
+/// A power-up is always spent in the same write as its effect, so it can never be lost
+/// without working, or work without being paid for.
 @MainActor
 final class DropStore: ObservableObject {
     static let shared = DropStore()
@@ -135,6 +174,10 @@ final class DropStore: ObservableObject {
     private let database = Firestore.firestore()
     private var userListener: ListenerRegistration?
     private var historyListener: ListenerRegistration?
+    private var pastPetsListener: ListenerRegistration?
+    private var questionsListener: ListenerRegistration?
+    private var hintsListener: ListenerRegistration?
+    private var syncedPet: PublicPet?
     private var hasStarted = false
     private var session = UUID()
     private var scoringDays: Set<Int> = []
@@ -163,6 +206,21 @@ final class DropStore: ObservableObject {
     /// The last day this device scored, used to play the result animation once.
     @Published private(set) var latestScoredDay: Int?
 
+    /// Power-ups the player holds (Feature 8).
+    @Published private(set) var powerUps: [PowerUp: Int] = [:]
+    @Published private(set) var petItems: Set<String> = []
+    @Published private(set) var petOutfit: [PetSlot: String] = [:]
+    @Published private(set) var pastPets: [PastPet] = []
+
+    /// Today's questions from the API. `questionSource` is nil until the server has answered.
+    @Published private(set) var apiQuestions: [DailyDropQuestion] = []
+    @Published private(set) var questionSource: DailyDropRecord.Source?
+    /// Shown while today's questions could not be loaded; the store keeps trying.
+    @Published private(set) var questionsError: String?
+    /// Question index -> the two letters a Hint removed today.
+    @Published private(set) var removedOptions: [Int: [String]] = [:]
+    @Published private(set) var isUsingPowerUp = false
+
     @Published private(set) var isLoading = false
     @Published private(set) var isReady = false
     @Published private(set) var isSubmitting = false
@@ -178,7 +236,14 @@ final class DropStore: ObservableObject {
     /// The first colour is used by the app's tab bar tint.
     var palette: [Color] { [PT.accent, PT.highlight] }
 
-    var todaysQuestions: [DailyDropQuestion] { DailyDropBank.questions(forDay: today) }
+    /// Empty while they load. After playing, always the questions that were really answered.
+    var todaysQuestions: [DailyDropQuestion] {
+        switch todayRecord.map({ $0.source ?? .bank }) ?? questionSource {
+        case .api: return apiQuestions
+        case .bank: return DailyDropBank.questions(forDay: today)
+        case nil: return []
+        }
+    }
     var todayRecord: DailyDropRecord? { history[today] }
 
     var hasPlayedToday: Bool {
@@ -212,6 +277,23 @@ final class DropStore: ObservableObject {
             : GamificationRules.multiplierPercent(streak: nextStreakOutcome.streak)
     }
 
+    // MARK: Pet
+
+    /// The pet grows with the streak that is shown, so an ended streak goes back to an egg.
+    var petStage: PetStage { PetStage.stage(forStreak: streakCount) }
+
+    func petMood(at date: Date) -> PetMood { PetMood.mood(for: streakState, at: date) }
+
+    /// Pets to remember, newest first. A streak that has just ended is listed straight away;
+    /// it is saved for good when the player starts the next one.
+    var rememberedPets: [PastPet] {
+        guard streakState == .none, let lastDropDay, recordedStreak >= PastPet.minimumDays,
+              !pastPets.contains(where: { $0.endedDay == lastDropDay }) else { return pastPets }
+        return [PastPet(endedDay: lastDropDay, days: recordedStreak, outfit: petOutfit)] + pastPets
+    }
+
+    func held(_ powerUp: PowerUp) -> Int { powerUps[powerUp] ?? 0 }
+
     /// Paid themes only; the free default theme does not count as a purchase.
     var purchasedThemeCount: Int {
         claimedRewards.filter { $0 != RewardCatalog.defaultThemeID && RewardCatalog.isKnown($0) }.count
@@ -233,6 +315,12 @@ final class DropStore: ObservableObject {
         historyListener?.remove()
         userListener = nil
         historyListener = nil
+        pastPetsListener?.remove()
+        pastPetsListener = nil
+        stopWatchingDay()
+        syncedPet = nil
+        pastPets = []
+        isUsingPowerUp = false
         hasStarted = false
         scoringDays = []
         keyRequests = []
@@ -246,6 +334,8 @@ final class DropStore: ObservableObject {
         latestScoredDay = nil
         applyUser([:])
         ThemeManager.shared.reset()
+        // Not when the app is only starting up: the saved reminder must survive that.
+        if AuthService.shared.currentUserId == nil { StreakReminderService.shared.signOut() }
     }
 
     func retry() {
@@ -256,8 +346,15 @@ final class DropStore: ObservableObject {
     /// Re-evaluates the Spawne day while active and when returning to the app.
     func refreshDay(now: Date = Date()) {
         let day = GamificationRules.dropDay(for: now)
-        guard day != today else { return }
+        guard day != today else {
+            // Tries again if today's questions could not be loaded earlier.
+            if isReady { watchDay() }
+            return
+        }
         today = day
+        stopWatchingDay()
+        if isReady { watchDay() }
+        updateReminder()
         resumePendingWork()
     }
 
@@ -282,7 +379,7 @@ final class DropStore: ObservableObject {
             applyUser(snapshot.data() ?? [:])
 
             userListener?.remove()
-            userListener = userReference.addSnapshotListener { [weak self] snapshot, error in
+            userListener = userReference.addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
                 Task { @MainActor in
                     guard let self, self.session == token,
                           AuthService.shared.currentUserId == userReference.documentID else { return }
@@ -291,14 +388,19 @@ final class DropStore: ObservableObject {
                         return
                     }
                     guard let snapshot else { return }
-                    self.applyUser(snapshot.data() ?? [:])
+                    let data = snapshot.data() ?? [:]
+                    self.applyUser(data)
+                    // The rules compare the public pet with the saved streak, so wait for the server.
+                    if !snapshot.metadata.hasPendingWrites, !snapshot.metadata.isFromCache {
+                        self.syncPublicPet(data, user: userReference, session: token)
+                    }
                 }
             }
 
             historyListener?.remove()
             historyListener = userReference.collection("dailyDrops")
                 .whereField("day", isGreaterThanOrEqualTo: today - historyWindow)
-                .addSnapshotListener { [weak self] snapshot, error in
+                .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
                     Task { @MainActor in
                         guard let self, self.session == token,
                               AuthService.shared.currentUserId == userReference.documentID else { return }
@@ -307,11 +409,27 @@ final class DropStore: ObservableObject {
                             return
                         }
                         guard let snapshot else { return }
-                        self.applyHistory(snapshot.documents.compactMap { DailyDropRecord(data: $0.data()) })
+                        // Answers still on their way to the server cannot be scored yet.
+                        self.applyHistory(snapshot.documents.compactMap { DailyDropRecord(data: $0.data()) },
+                                          isSaved: !snapshot.metadata.hasPendingWrites)
+                    }
+                }
+
+            pastPetsListener?.remove()
+            pastPetsListener = userReference.collection("pastPets")
+                .order(by: "endedDay", descending: true)
+                .limit(to: 20)
+                .addSnapshotListener { [weak self] snapshot, _ in
+                    let pets = snapshot?.documents.compactMap { PastPet(data: $0.data()) }
+                    Task { @MainActor in
+                        guard let self, self.session == token, let pets else { return }
+                        self.pastPets = pets
                     }
                 }
 
             isReady = true
+            watchDay()
+            updateReminder()
             resumePendingWork()
         } catch {
             guard session == token else { return }
@@ -329,8 +447,111 @@ final class DropStore: ObservableObject {
         user.collection("dailyDrops").document(GamificationRules.documentID(forDay: day))
     }
 
-    private func keyDocument(day: Int) -> DocumentReference {
-        database.collection("dailyDropKeys").document(String(GamificationRules.slot(forDay: day)))
+    private func keyDocument(day: Int, source: DailyDropRecord.Source?) -> DocumentReference {
+        let id = source == .api ? day : GamificationRules.slot(forDay: day)
+        return database.collection("dailyDropKeys").document(String(id))
+    }
+
+    // MARK: Today's questions and hints
+
+    private func stopWatchingDay() {
+        questionsListener?.remove()
+        hintsListener?.remove()
+        questionsListener = nil
+        hintsListener = nil
+        apiQuestions = []
+        questionSource = nil
+        questionsError = nil
+        removedOptions = [:]
+    }
+
+    /// Loads today's API questions, or falls back to the built-in bank if the server has none.
+    private func watchDay() {
+        guard questionsListener == nil, let uid = AuthService.shared.currentUserId else { return }
+        let token = session
+        let day = today
+        let id = GamificationRules.documentID(forDay: day)
+
+        questionsListener = database.collection("dailyDropSets").document(id)
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+                Task { @MainActor in
+                    guard let self, self.session == token, self.today == day else { return }
+                    if let error {
+                        // Also happens for a moment at midnight if this phone's clock is slightly
+                        // ahead of the server. `refreshDay` runs every few seconds and tries again.
+                        self.questionsError = error.friendlyDescription(action: "load today's questions")
+                        self.questionsListener = nil
+                        return
+                    }
+                    guard let snapshot else { return }
+                    if let data = snapshot.data() {
+                        let questions = (data["questions"] as? [[String: Any]] ?? []).enumerated()
+                            .compactMap { DailyDropQuestion(id: $0.offset, data: $0.element) }
+                        guard questions.count == GamificationRules.questionsPerDrop else {
+                            self.questionsError = "Today's questions could not be read. Please try again later."
+                            return
+                        }
+                        self.questionsError = nil
+                        if self.apiQuestions != questions { self.apiQuestions = questions }
+                        self.questionSource = .api
+                    } else if !snapshot.metadata.isFromCache {
+                        self.questionsError = nil
+                        self.questionSource = .bank
+                    }
+                }
+            }
+
+        hintsListener?.remove()
+        hintsListener = database.collection("users").document(uid).collection("dropHints").document(id)
+            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, _ in
+                Task { @MainActor in
+                    guard let self, self.session == token, self.today == day,
+                          let snapshot, !snapshot.metadata.hasPendingWrites else { return }
+                    let used = (snapshot.data()?["questions"] as? [Any] ?? []).compactMap { FirestoreValue.int($0) }
+                    if !snapshot.metadata.isFromCache, !snapshot.exists { self.removedOptions = [:] }
+                    await self.loadHints(for: used, day: day, session: token)
+                }
+            }
+    }
+
+    private func loadHints(for questions: [Int], day: Int, session token: UUID) async {
+        for question in questions where removedOptions[question] == nil {
+            let reference = keyDocument(day: day, source: .api).collection("hints").document(String(question))
+            // The Hint is already paid for, so a short connection problem gets a second try.
+            for _ in 0..<2 {
+                let letters = try? await reference.getDocument(source: .server).data()?["remove"] as? [String]
+                guard session == token, today == day else { return }
+                if let letters {
+                    removedOptions[question] = letters
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: Reminder and public pet
+
+    private func updateReminder() {
+        guard isReady else { return }
+        StreakReminderService.shared.update(.init(
+            days: recordedStreak, lastDropDay: lastDropDay, shields: streakShields
+        ))
+    }
+
+    /// Copies the streak fields to `playerPets/{uid}`, the only streak document other players can read.
+    private func syncPublicPet(_ data: [String: Any], user: DocumentReference, session token: UUID) {
+        let pet = PublicPet(data: data)
+        guard FirestoreValue.int(data["lastDropDay"]) != nil, pet != syncedPet else { return }
+        syncedPet = pet
+        let reference = database.collection("playerPets").document(user.documentID)
+        Task {
+            do {
+                try await reference.setData(pet.fields)
+            } catch {
+                // The next change to the player document tries again.
+                if session == token, syncedPet == pet { syncedPet = nil }
+            }
+        }
     }
 
     private func applyUser(_ data: [String: Any]) {
@@ -353,13 +574,27 @@ final class DropStore: ObservableObject {
             ? savedThemeID
             : RewardCatalog.defaultThemeID
         ThemeManager.shared.apply(equippedID: equippedThemeID)
+
+        powerUps = PowerUp.held(in: data)
+        petItems = Set(data["petItems"] as? [String] ?? [])
+        petOutfit = PetCatalog.outfit(from: data["petOutfit"])
+        updateReminder()
     }
 
-    private func applyHistory(_ records: [DailyDropRecord]) {
+    private func applyHistory(_ records: [DailyDropRecord], isSaved: Bool) {
         var updated: [Int: DailyDropRecord] = [:]
         for record in records { updated[record.day] = record }
-        history = updated
-        resumePendingWork()
+        if updated != history { history = updated }
+        // If an admin resets a day in the console, playing it again counts as a new result.
+        if let day = latestScoredDay, updated[day] == nil { latestScoredDay = nil }
+        // Never keep an answer key for a day that can still be played or retried.
+        for day in Array(revealedKeys.keys) {
+            guard let record = updated[day], record.revealed || record.source == nil else {
+                revealedKeys[day] = nil
+                continue
+            }
+        }
+        if isSaved { resumePendingWork() }
     }
 
     /// Finishes anything interrupted earlier, for example if the app closed between
@@ -368,7 +603,7 @@ final class DropStore: ObservableObject {
         guard isReady else { return }
 
         let pending = history.values
-            .filter { !$0.scored && $0.day >= today - 1 }
+            .filter { (!$0.scored || $0.isRetryPending) && $0.day >= today - 1 }
             .map(\.day)
             .sorted()
         if !pending.isEmpty, scoringDays.isEmpty {
@@ -376,7 +611,11 @@ final class DropStore: ObservableObject {
             Task {
                 for day in pending {
                     do {
-                        try await score(day: day)
+                        if history[day]?.scored == true {
+                            try await scoreRetry(day: day)
+                        } else {
+                            try await score(day: day)
+                        }
                     } catch {
                         guard session == token, !(error is CancellationError) else { return }
                         issue = error.localizedDescription
@@ -386,8 +625,10 @@ final class DropStore: ObservableObject {
             }
         }
 
-        for day in [today - 1, today] where history[day]?.scored == true && revealedKeys[day] == nil {
-            requestKey(day: day)
+        // Records from older versions have no source, and their key opens without "Show answers".
+        if let record = history[today], record.scored, record.revealed || record.source == nil,
+           revealedKeys[today] == nil {
+            requestKey(day: today)
         }
     }
 
@@ -403,7 +644,7 @@ final class DropStore: ObservableObject {
     }
 
     private func fetchKey(day: Int) async throws -> [String] {
-        let snapshot = try await keyDocument(day: day).getDocument(source: .server)
+        let snapshot = try await keyDocument(day: day, source: history[day]?.source).getDocument(source: .server)
         guard let key = snapshot.data()?["answers"] as? [String],
               key.count == GamificationRules.questionsPerDrop else {
             throw DropStoreError.answerKeyUnavailable
@@ -411,12 +652,37 @@ final class DropStore: ObservableObject {
         return key
     }
 
+    /// Asks the server whether the player's own locked answers are right. The rules allow
+    /// each read only for a right answer, so "permission denied" means "wrong" and the
+    /// correct option is not given away. The score itself is checked again by the rules.
+    private func checkAnswers(day: Int, questions: [Int]) async throws -> [Bool] {
+        let checks = database.collection("dailyDropChecks").document(GamificationRules.documentID(forDay: day))
+            .collection("questions")
+        var results: [Bool] = []
+        for question in questions {
+            do {
+                _ = try await checks.document(String(question)).getDocument(source: .server)
+                results.append(true)
+            } catch {
+                guard Self.isPermissionDenied(error) else { throw error }
+                results.append(false)
+            }
+        }
+        return results
+    }
+
+    private static func isPermissionDenied(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == FirestoreErrorDomain
+            && nsError.code == FirestoreErrorCode.Code.permissionDenied.rawValue
+    }
+
     // MARK: F7 - Daily Drop
 
     /// Step 1 locks the answers on the server (one document per Spawne day, create-only).
-    /// Step 2 reads the answer key, which the server reveals only after step 1, and scores
-    /// the day in a single transaction that the security rules re-check.
-    func submitDailyDrop(answers: [String], forDay day: Int) async throws {
+    /// Step 2 asks the server which answers were right, which works only after step 1, and
+    /// scores the day in a single transaction that the security rules re-check.
+    func submitDailyDrop(answers: [String], forDay day: Int, doublePoints: Bool = false) async throws {
         refreshDay()
         guard isReady else { throw DropStoreError.notReady }
         guard day == today else { throw DropStoreError.dayChanged }
@@ -425,6 +691,8 @@ final class DropStore: ObservableObject {
             throw DropStoreError.dateUnavailable
         }
         guard GamificationRules.isValidAnswerSet(answers) else { throw DropStoreError.invalidAnswer }
+        guard let source = questionSource else { throw DropStoreError.notReady }
+        guard !doublePoints || held(.doublePoints) > 0 else { throw DropStoreError.powerUpUnavailable }
 
         let token = session
         isSubmitting = true
@@ -440,28 +708,30 @@ final class DropStore: ObservableObject {
         let claim = claimDocument(user, day: day)
 
         do {
-            try await claim.setData([
+            let batch = database.batch()
+            batch.setData([
                 "day": day,
                 "answers": answers,
                 "createdAt": FieldValue.serverTimestamp(),
-                "scored": false
-            ])
+                "scored": false,
+                "source": source.rawValue,
+                "doublePoints": doublePoints
+            ], forDocument: claim)
+            if doublePoints { spend(.doublePoints, from: user, in: batch) }
+            try await batch.commit()
         } catch {
             guard session == token else { throw CancellationError() }
             if (try? await claim.getDocument(source: .server).exists) == true {
                 throw DropStoreError.alreadyPlayed
             }
-            let nsError = error as NSError
-            if nsError.domain == FirestoreErrorDomain,
-               nsError.code == FirestoreErrorCode.Code.permissionDenied.rawValue {
-                throw DropStoreError.clockMismatch
-            }
+            if session == token, questionSource != source { throw DropStoreError.questionsChanged }
+            if Self.isPermissionDenied(error) { throw DropStoreError.clockMismatch }
             throw error
         }
 
         guard session == token else { throw CancellationError() }
         if history[day] == nil {
-            history[day] = DailyDropRecord(day: day, answers: answers)
+            history[day] = DailyDropRecord(day: day, answers: answers, source: source, doublePoints: doublePoints)
         }
         try await score(day: day)
     }
@@ -474,9 +744,8 @@ final class DropStore: ObservableObject {
 
         let user = try await userDocument()
         let claim = claimDocument(user, day: day)
-        let key = try await fetchKey(day: day)
+        let correct = try await checkAnswers(day: day, questions: Array(0..<GamificationRules.questionsPerDrop))
         guard session == token else { throw CancellationError() }
-        revealedKeys[day] = key
 
         let result = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
             do {
@@ -492,10 +761,7 @@ final class DropStore: ObservableObject {
                     errorPointer?.pointee = DropStoreError.alreadyScored as NSError
                     return nil
                 }
-                guard let correct = GamificationRules.correctness(answers: answers, key: key) else {
-                    errorPointer?.pointee = DropStoreError.invalidAnswer as NSError
-                    return nil
-                }
+                let doublePoints = claimData["doublePoints"] as? Bool ?? false
 
                 let data = userSnapshot.data() ?? [:]
                 let lastDay = FirestoreValue.int(data["lastDropDay"])
@@ -512,7 +778,8 @@ final class DropStore: ObservableObject {
                 )
                 let correctCount = correct.filter { $0 }.count
                 let multiplier = GamificationRules.multiplierPercent(streak: outcome.streak)
-                let score = GamificationRules.score(correctCount: correctCount, streak: outcome.streak)
+                let score = GamificationRules.score(correctCount: correctCount, multiplier: multiplier,
+                                                    doublePoints: doublePoints)
                 let isPerfect = correctCount == GamificationRules.questionsPerDrop
 
                 let points = (FirestoreValue.int(data["points"]) ?? 0) + score
@@ -520,6 +787,20 @@ final class DropStore: ObservableObject {
                 let played = (FirestoreValue.int(data["dropsPlayed"]) ?? 0) + 1
                 let perfect = (FirestoreValue.int(data["perfectDrops"]) ?? 0) + (isPerfect ? 1 : 0)
                 let totalCorrect = (FirestoreValue.int(data["totalCorrect"]) ?? 0) + correctCount
+
+                // A new streak starts, so remember the pet of the one that ended.
+                let endedDays = FirestoreValue.int(data["streakCount"]) ?? 0
+                if outcome.streak == 1, let lastDay, endedDays >= PastPet.minimumDays {
+                    let pet = user.collection("pastPets").document(GamificationRules.documentID(forDay: lastDay))
+                    if try !transaction.getDocument(pet).exists {
+                        transaction.setData([
+                            "endedDay": lastDay,
+                            "days": endedDays,
+                            "outfit": data["petOutfit"] as? [String: Any] ?? [:],
+                            "savedAt": FieldValue.serverTimestamp()
+                        ], forDocument: pet)
+                    }
+                }
 
                 transaction.updateData([
                     "scored": true,
@@ -557,7 +838,9 @@ final class DropStore: ObservableObject {
                     "shields": outcome.shieldsAfter,
                     "played": played,
                     "perfect": perfect,
-                    "totalCorrect": totalCorrect
+                    "totalCorrect": totalCorrect,
+                    "source": claimData["source"] as? String ?? "",
+                    "doublePoints": doublePoints
                 ] as [String: Any]
             } catch {
                 errorPointer?.pointee = error as NSError
@@ -579,13 +862,16 @@ final class DropStore: ObservableObject {
               let shields = values["shields"] as? Int,
               let played = values["played"] as? Int,
               let perfect = values["perfect"] as? Int,
-              let totalCorrect = values["totalCorrect"] as? Int else {
+              let totalCorrect = values["totalCorrect"] as? Int,
+              let source = values["source"] as? String,
+              let doublePoints = values["doublePoints"] as? Bool else {
             throw DropStoreError.transactionFailed
         }
 
         history[day] = DailyDropRecord(
             day: day, answers: answers, scored: true, correct: correct, correctCount: correctCount,
-            score: score, streak: streak, multiplier: multiplier, shieldUsed: shieldUsed
+            score: score, streak: streak, multiplier: multiplier, shieldUsed: shieldUsed,
+            source: DailyDropRecord.Source(rawValue: source), doublePoints: doublePoints
         )
         self.points = points
         recordedStreak = streak
@@ -595,7 +881,136 @@ final class DropStore: ObservableObject {
         dropsPlayed = played
         perfectDrops = perfect
         self.totalCorrect = totalCorrect
+        updateReminder()
         if day == today { latestScoredDay = day }
+    }
+
+    // MARK: F8 - Using power-ups
+
+    /// Takes one power-up in the same batch as its effect. The rules reject the whole batch
+    /// if the player has none left.
+    private func spend(_ powerUp: PowerUp, from user: DocumentReference, in batch: WriteBatch) {
+        batch.updateData([
+            "powerUps.\(powerUp.rawValue)": FieldValue.increment(Int64(-1)),
+            "updatedAt": FieldValue.serverTimestamp()
+        ], forDocument: user)
+    }
+
+    /// Runs one power-up at a time, so a double tap cannot spend two.
+    private func usePowerUp(_ powerUp: PowerUp, _ change: (DocumentReference, WriteBatch) -> Void) async throws {
+        guard isReady else { throw DropStoreError.notReady }
+        guard !isUsingPowerUp, held(powerUp) > 0 else { throw DropStoreError.powerUpUnavailable }
+        let token = session
+        isUsingPowerUp = true
+        defer { if session == token { isUsingPowerUp = false } }
+
+        let user = try await userDocument()
+        guard session == token else { throw CancellationError() }
+        let batch = database.batch()
+        change(user, batch)
+        spend(powerUp, from: user, in: batch)
+        do {
+            try await batch.commit()
+        } catch {
+            if Self.isPermissionDenied(error) { throw DropStoreError.powerUpUnavailable }
+            throw error
+        }
+    }
+
+    /// Removes two wrong options from one of today's questions, before the answers are locked.
+    func useHint(on question: Int) async throws {
+        guard canPlayToday, questionSource == .api, removedOptions[question] == nil else {
+            throw DropStoreError.powerUpUnavailable
+        }
+        let token = session
+        let day = today
+        try await usePowerUp(.hint) { user, batch in
+            batch.setData([
+                "day": day,
+                "questions": FieldValue.arrayUnion([question])
+            ], forDocument: user.collection("dropHints").document(GamificationRules.documentID(forDay: day)), merge: true)
+        }
+        await loadHints(for: [question], day: day, session: token)
+    }
+
+    /// Answers one wrong question again. The new answer is locked first and then scored.
+    func useSecondChance(question: Int, answer: String) async throws {
+        let day = today
+        guard let record = history[day], record.canRetry,
+              record.correct.indices.contains(question), !record.correct[question],
+              GamificationRules.answerLetters.contains(answer), record.answers[question] != answer else {
+            throw DropStoreError.powerUpUnavailable
+        }
+        try await usePowerUp(.secondChance) { user, batch in
+            batch.updateData([
+                "retryQuestion": question,
+                "retryAnswer": answer
+            ], forDocument: claimDocument(user, day: day))
+        }
+        try await scoreRetry(day: day)
+    }
+
+    /// Finishes the day without a Second Chance and opens the answer key.
+    func showAnswers() async throws {
+        let day = today
+        guard let record = history[day], record.canRetry else { return }
+        let user = try await userDocument()
+        try await claimDocument(user, day: day).updateData(["revealed": true])
+    }
+
+    private func scoreRetry(day: Int) async throws {
+        guard !scoringDays.contains(day) else { return }
+        let token = session
+        scoringDays.insert(day)
+        defer { if session == token { scoringDays.remove(day) } }
+
+        let user = try await userDocument()
+        let claim = claimDocument(user, day: day)
+        let saved = try await claim.getDocument(source: .server).data() ?? [:]
+        guard let question = FirestoreValue.int(saved["retryQuestion"]) else { throw DropStoreError.transactionFailed }
+        let isCorrect = try await checkAnswers(day: day, questions: [question]).first ?? false
+        guard session == token else { throw CancellationError() }
+
+        _ = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
+            do {
+                let data = try transaction.getDocument(user).data() ?? [:]
+                let drop = try transaction.getDocument(claim).data() ?? [:]
+                // Already finished, for example on another device.
+                if drop["revealed"] as? Bool == true { return nil }
+                guard var correct = drop["correct"] as? [Bool], correct.indices.contains(question),
+                      let oldCount = FirestoreValue.int(drop["correctCount"]),
+                      let oldScore = FirestoreValue.int(drop["score"]),
+                      let multiplier = FirestoreValue.int(drop["multiplier"]) else {
+                    throw DropStoreError.transactionFailed
+                }
+                guard isCorrect else {
+                    transaction.updateData(["revealed": true, "retryCorrect": false], forDocument: claim)
+                    return nil
+                }
+
+                correct[question] = true
+                let count = oldCount + 1
+                let score = GamificationRules.score(correctCount: count, multiplier: multiplier,
+                                                    doublePoints: drop["doublePoints"] as? Bool ?? false)
+                let isPerfect = count == GamificationRules.questionsPerDrop
+                transaction.updateData([
+                    "revealed": true,
+                    "retryCorrect": true,
+                    "correct": correct,
+                    "correctCount": count,
+                    "score": score
+                ], forDocument: claim)
+                transaction.updateData([
+                    "points": (FirestoreValue.int(data["points"]) ?? 0) + score - oldScore,
+                    "perfectDrops": (FirestoreValue.int(data["perfectDrops"]) ?? 0) + (isPerfect ? 1 : 0),
+                    "totalCorrect": (FirestoreValue.int(data["totalCorrect"]) ?? 0) + 1,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ], forDocument: user)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
     }
 
     // MARK: F8 - Rewards
@@ -705,6 +1120,83 @@ final class DropStore: ObservableObject {
         }
         points = remaining
         streakShields = shields
+    }
+
+    func purchasePowerUp(_ powerUp: PowerUp) async throws {
+        try await purchase(cost: powerUp.cost) { data in
+            let held = PowerUp.held(in: data)[powerUp] ?? 0
+            guard held < PowerUp.limit else { throw DropStoreError.powerUpLimitReached }
+            return ["powerUps.\(powerUp.rawValue)": held + 1]
+        }
+    }
+
+    func purchasePetItem(_ item: PetAccessory) async throws {
+        guard let item = PetCatalog.item(item.id) else { throw DropStoreError.invalidReward }
+        try await purchase(cost: item.cost) { data in
+            // The rules compare this list with the stored one, so keep its order.
+            let owned = data["petItems"] as? [String] ?? []
+            guard !owned.contains(item.id) else { throw DropStoreError.alreadyOwned }
+            return ["petItems": owned + [item.id]]
+        }
+    }
+
+    /// Takes the price and applies `change` in one transaction, using the balance on the server.
+    private func purchase(
+        cost: Int,
+        change: @escaping @Sendable ([String: Any]) throws -> [String: Any]
+    ) async throws {
+        guard isReady else { throw DropStoreError.notReady }
+        guard !isUpdatingReward else { throw DropStoreError.rewardInProgress }
+
+        let token = session
+        isUpdatingReward = true
+        defer { if session == token { isUpdatingReward = false } }
+        let reference = try await userDocument()
+        guard session == token else { throw CancellationError() }
+
+        _ = try await database.runTransaction { @Sendable transaction, errorPointer -> Any? in
+            do {
+                let data = try transaction.getDocument(reference).data() ?? [:]
+                var fields = try change(data)
+                guard let remaining = GamificationRules.balanceAfterPurchase(
+                    currentPoints: FirestoreValue.int(data["points"]) ?? 0,
+                    rewardCost: cost
+                ) else { throw DropStoreError.insufficientPoints }
+                fields["points"] = remaining
+                fields["updatedAt"] = FieldValue.serverTimestamp()
+                transaction.updateData(fields, forDocument: reference)
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
+
+        // Show the new balance before the button can be used again.
+        if let snapshot = try? await reference.getDocument(source: .server), session == token {
+            applyUser(snapshot.data() ?? [:])
+        }
+    }
+
+    /// Puts an owned accessory on the pet, or takes it off if it is already worn.
+    func togglePetItem(_ item: PetAccessory) async throws {
+        guard isReady else { throw DropStoreError.notReady }
+        guard !isUpdatingReward else { throw DropStoreError.rewardInProgress }
+        guard petItems.contains(item.id) else { throw DropStoreError.notOwned }
+
+        let token = session
+        isUpdatingReward = true
+        defer { if session == token { isUpdatingReward = false } }
+        let reference = try await userDocument()
+        guard session == token else { throw CancellationError() }
+
+        var outfit = petOutfit
+        outfit[item.slot] = outfit[item.slot] == item.id ? nil : item.id
+        try await reference.updateData([
+            "petOutfit": PetCatalog.savedValue(outfit),
+            "updatedAt": FieldValue.serverTimestamp()
+        ])
+        guard session == token else { return }
+        petOutfit = outfit
     }
 
     func equipReward(_ reward: RewardTheme) async throws {

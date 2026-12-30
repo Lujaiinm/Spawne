@@ -2,8 +2,11 @@ import Foundation
 
 /// A Daily Drop question. The correct answer is deliberately NOT stored in the app:
 /// it lives in the server-only `dailyDropKeys` collection, which a player can read
-/// only after their own answers for that day are locked in.
-nonisolated struct DailyDropQuestion: Identifiable, Equatable {
+/// only after they have finished that day's Drop.
+///
+/// Questions normally come from the Open Trivia DB API through `dailyDropSets/{day}`
+/// (see `QuestionBankStore`). The built-in bank below is the backup for days without a set.
+nonisolated struct DailyDropQuestion: Identifiable, Equatable, Sendable {
     enum Category: String {
         case gaming = "Gaming"
         case esports = "Esports"
@@ -11,9 +14,28 @@ nonisolated struct DailyDropQuestion: Identifiable, Equatable {
     }
 
     let id: Int
-    let category: Category
+    let category: String
     let prompt: String
     let options: [String]
+
+    init(id: Int, category: String, prompt: String, options: [String]) {
+        self.id = id
+        self.category = category
+        self.prompt = prompt
+        self.options = options
+    }
+
+    /// Reads one question of a published API set.
+    init?(id: Int, data: [String: Any]) {
+        guard let prompt = data["prompt"] as? String,
+              let options = data["options"] as? [String],
+              options.count == GamificationRules.answerLetters.count else { return nil }
+        self.init(id: id, category: data["category"] as? String ?? "Gaming", prompt: prompt, options: options)
+    }
+
+    var fields: [String: Any] {
+        ["category": category, "prompt": prompt, "options": options]
+    }
 }
 
 nonisolated enum DailyDropBank {
@@ -84,7 +106,7 @@ nonisolated enum DailyDropBank {
         ]
 
         let questions = entries.enumerated().map { index, entry in
-            DailyDropQuestion(id: index, category: entry.0, prompt: entry.1, options: entry.2)
+            DailyDropQuestion(id: index, category: entry.0.rawValue, prompt: entry.1, options: entry.2)
         }
         assert(questions.count == GamificationRules.bankSlots * GamificationRules.questionsPerDrop,
                "The question bank must fill every answer-key slot.")

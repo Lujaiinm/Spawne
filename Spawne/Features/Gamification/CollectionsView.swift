@@ -107,6 +107,8 @@ struct RewardsView: View {
     @State private var selectedTheme: RewardTheme?
     @State private var themeToBuy: RewardTheme?
     @State private var confirmShield = false
+    @State private var powerUpToBuy: PowerUp?
+    @State private var petItemToBuy: PetAccessory?
     @State private var notice: String?
     @State private var celebrate = 0
 
@@ -152,7 +154,8 @@ struct RewardsView: View {
                                     .foregroundColor(PT.textSecondary)
                             }
                         }
-                        shieldCard
+                        powerUpSection
+                        petSection
                         collectionSection
                         if !shopThemes.isEmpty { shopSection }
                     }
@@ -309,6 +312,127 @@ struct RewardsView: View {
         .accessibilityElement(children: .contain)
     }
 
+    // MARK: Power-ups
+
+    private var powerUpSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Power-ups", detail: "Used up when you play, so there is always something to save for")
+            ForEach(PowerUp.allCases) { powerUp in
+                powerUpCard(powerUp)
+            }
+            shieldCard
+        }
+        .alert(
+            "Buy \(powerUpToBuy?.title ?? "power-up")?",
+            isPresented: Binding(get: { powerUpToBuy != nil }, set: { if !$0 { powerUpToBuy = nil } }),
+            presenting: powerUpToBuy
+        ) { powerUp in
+            Button("Buy for \(powerUp.cost) SP") { buy(powerUp) }
+            Button("Cancel", role: .cancel) {}
+        } message: { powerUp in
+            Text("\(powerUp.detail) It is used up after one use. You'll have \((store.points - powerUp.cost).formatted()) SP left.")
+        }
+    }
+
+    private func powerUpCard(_ powerUp: PowerUp) -> some View {
+        let held = store.held(powerUp)
+        let isFull = held >= PowerUp.limit
+        let canAfford = store.points >= powerUp.cost
+
+        return HStack(spacing: 14) {
+            PTIconTile(systemName: powerUp.icon, tint: PT.gold, size: 46)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(powerUp.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(PT.text)
+                Text("\(powerUp.detail) You have \(held) of \(PowerUp.limit).")
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(isFull ? "Full" : "\(powerUp.cost) SP") { powerUpToBuy = powerUp }
+                .font(.system(size: 12, weight: .bold))
+                .buttonStyle(.borderedProminent)
+                .tint(PT.accent)
+                .disabled(isFull || !canAfford || !store.isReady || store.isUpdatingReward)
+                .accessibilityHint(isFull ? "You already have the maximum number."
+                                   : canAfford ? "Buy one \(powerUp.title) for \(powerUp.cost) points."
+                                   : "Not enough points.")
+        }
+        .padding(14)
+        .ptCard(radius: 18)
+    }
+
+    // MARK: Pet accessories
+
+    private var petSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("Pet accessories", detail: store.petStage == .egg
+                         ? "Your pet can wear these after it hatches on day 3"
+                         : "Tap one you own to put it on or take it off")
+
+            HStack {
+                Spacer()
+                StreakPetView(stage: store.petStage == .egg ? .hatchling : store.petStage, mood: .happy,
+                              outfit: store.petOutfit, size: 150)
+                Spacer()
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                ForEach(PetCatalog.all) { item in
+                    petItemTile(item)
+                }
+            }
+        }
+        .alert(
+            "Buy \(petItemToBuy?.name ?? "accessory")?",
+            isPresented: Binding(get: { petItemToBuy != nil }, set: { if !$0 { petItemToBuy = nil } }),
+            presenting: petItemToBuy
+        ) { item in
+            Button("Buy for \(item.cost.formatted()) SP") { buy(item) }
+            Button("Cancel", role: .cancel) {}
+        } message: { item in
+            Text("Your pet will wear it straight away, and other players can see it on your profile. You'll have \((store.points - item.cost).formatted()) SP left.")
+        }
+    }
+
+    private func petItemTile(_ item: PetAccessory) -> some View {
+        let isOwned = store.petItems.contains(item.id)
+        let isWorn = store.petOutfit[item.slot] == item.id
+        let canAfford = store.points >= item.cost
+        let status = isWorn ? "Wearing" : isOwned ? "Owned" : "\(item.cost.formatted()) SP"
+
+        return Button {
+            if isOwned { toggle(item) } else { petItemToBuy = item }
+        } label: {
+            VStack(spacing: 6) {
+                Image(item.imageName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 74)
+                    .opacity(isOwned || canAfford ? 1 : 0.4)
+                Text(item.name)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(PT.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(status)
+                    .font(.system(size: 10, weight: isWorn ? .bold : .regular))
+                    .foregroundColor(isWorn ? PT.highlight : PT.textSecondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .ptCard(radius: 16, stroke: isWorn ? PT.highlight.opacity(0.7) : PT.stroke)
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.isReady || store.isUpdatingReward || (!isOwned && !canAfford))
+        .accessibilityLabel("\(item.name), \(status)")
+    }
+
     // MARK: Streak Shield
 
     private var shieldCard: some View {
@@ -459,6 +583,39 @@ struct RewardsView: View {
                 try await store.equipReward(theme)
                 celebrate += 1
                 showNotice("\(theme.name) unlocked and equipped across Spawne.")
+            } catch {
+                guard store.accountSessionID == session, !(error is CancellationError) else { return }
+                store.issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func buy(_ powerUp: PowerUp) {
+        run {
+            try await store.purchasePowerUp(powerUp)
+            celebrate += 1
+            showNotice("\(powerUp.title) added. Use it in your next Daily Drop.")
+        }
+    }
+
+    private func buy(_ item: PetAccessory) {
+        run {
+            try await store.purchasePetItem(item)
+            if store.petOutfit[item.slot] != item.id { try await store.togglePetItem(item) }
+            celebrate += 1
+            showNotice("Your pet is wearing the \(item.name).")
+        }
+    }
+
+    private func toggle(_ item: PetAccessory) {
+        run { try await store.togglePetItem(item) }
+    }
+
+    private func run(_ action: @escaping () async throws -> Void) {
+        let session = store.accountSessionID
+        Task {
+            do {
+                try await action()
             } catch {
                 guard store.accountSessionID == session, !(error is CancellationError) else { return }
                 store.issue = error.localizedDescription

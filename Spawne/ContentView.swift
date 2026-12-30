@@ -4,6 +4,7 @@ struct ContentView: View {
     @ObservedObject private var store = DropStore.shared
     @ObservedObject private var inbox = InboxStore.shared
     @ObservedObject private var screenTime = ScreenTimeTracker.shared
+    @ObservedObject private var reminders = StreakReminderService.shared
 
     @Environment(\.scenePhase) private var phase
 
@@ -88,6 +89,10 @@ struct ContentView: View {
                 selectedTab = 3
                 requestedChatID = chatId
                 inbox.pendingChatId = nil
+            }
+            // A tapped streak reminder opens the Play tab, which then shows the Daily Drop.
+            .onChange(of: reminders.openCount, initial: true) { _, count in
+                if count > 0 { selectedTab = 2 }
             }
     }
 
