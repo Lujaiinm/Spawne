@@ -124,18 +124,7 @@ struct PlayerPresence: Sendable {
                         }
                         stream.yield(PlayerPresence(profile: fields))
                     }
-                    // Recheck access, since a friendship/privacy change may not update the presence document.
-                    do {
-                        let snapshot = try await reference.getDocument(source: .server)
-                        guard !Task.isCancelled, Auth.auth().currentUser?.uid == viewer else {
-                            listener.remove()
-                            break
-                        }
-                        stream.yield(snapshot.data().flatMap { $0["status"] is String ? PlayerPresence(profile: $0) : nil })
-                    } catch {
-                        if !Task.isCancelled { stream.yield(nil) }
-                    }
-                    // Reattach to recover from previously denied permissions.
+                    // Reattach to recheck friendship and privacy, including after a previous denial.
                     do { try await Task.sleep(for: .seconds(10)) } catch {
                         listener.remove()
                         break
@@ -581,7 +570,7 @@ struct ActivityStatusView: View {
         listener = Firestore.firestore()
             .collection("users")
             .document(userId)
-            .addSnapshotListener { snapshot, error in
+            .addSnapshotListener(includeMetadataChanges: true) { snapshot, error in
 
                 if let error = error {
 
@@ -594,7 +583,7 @@ struct ActivityStatusView: View {
                     return
                 }
 
-                guard let snapshot, !snapshot.metadata.hasPendingWrites,
+                guard let snapshot, !snapshot.metadata.hasPendingWrites, !snapshot.metadata.isFromCache,
                       let data = snapshot.data() else { return }
                 Task { @MainActor in
                     guard Auth.auth().currentUser?.uid == userId else { return }
