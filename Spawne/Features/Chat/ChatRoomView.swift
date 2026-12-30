@@ -559,11 +559,10 @@ struct ChatRoomView: View {
                         .clipShape(.rect(cornerRadius: 12))
                     } else {
                         Button { playbackURL = url } label: {
-                            Label("Play video", systemImage: "play.circle.fill")
-                                .padding(12)
-                                .ptCard(radius: 12)
+                            ChatVideoThumbnail(url: url, size: CGSize(width: 200, height: 148))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Play video")
                     }
                 }
                 if message.mediaType == nil && message.text == Self.inviteText {
@@ -600,14 +599,7 @@ struct ChatRoomView: View {
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let attachment {
-                HStack {
-                    Label("\(attachment.type.label) attached", systemImage: "paperclip")
-                        .font(.footnote)
-                    Spacer()
-                    Button("Remove attachment", systemImage: "xmark.circle") { replaceAttachment(nil) }
-                        .labelStyle(.iconOnly)
-                        .disabled(isSending)
-                }
+                attachmentPreview(attachment)
             }
             if showEmoji {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8)) {
@@ -670,7 +662,7 @@ struct ChatRoomView: View {
                     .frame(width: 44, height: 44)
                 }
                 .disabled(!canSend)
-                .accessibilityLabel("Send")
+                .accessibilityLabel(attachment.map { "Send \($0.type.label.lowercased())" } ?? "Send")
             }
         }
         .padding(.horizontal, 18)
@@ -679,10 +671,76 @@ struct ChatRoomView: View {
         .background(ChatPalette.background)
     }
 
+    private func attachmentPreview(_ attachment: DraftAttachment) -> some View {
+        HStack(spacing: 12) {
+            switch attachment {
+            case .image(let image):
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 72, height: 64)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .accessibilityLabel("Selected photo")
+            case .video(let file):
+                Button { playbackURL = file } label: {
+                    ChatVideoThumbnail(url: file, size: CGSize(width: 72, height: 64))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview selected video")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(attachment.type.label).font(.subheadline.weight(.semibold))
+                Text(isSending ? "Sending…" : "Tap the up arrow to send")
+                    .font(.caption)
+                    .foregroundStyle(ChatPalette.muted)
+            }
+            Spacer()
+            Button("Remove attachment", systemImage: "xmark.circle") { replaceAttachment(nil) }
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+                .disabled(isSending)
+        }
+        .padding(8)
+        .ptCard(radius: 12)
+    }
+
     private var canSend: Bool {
         !isSending && chat.id != nil &&
             !isPreparingMedia && (attachment != nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) &&
             draft.utf8.count <= (attachment == nil ? 4000 : 3993)
+    }
+}
+
+private struct ChatVideoThumbnail: View {
+    let url: URL
+    let size: CGSize
+    @State private var frame: UIImage?
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if let frame {
+                    Image(uiImage: frame).resizable().scaledToFill()
+                }
+            }
+            .background(ChatPalette.card)
+            .overlay {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.white)
+                    .shadow(radius: 4)
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: 12))
+            .task(id: url) {
+                frame = nil
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 400, height: 400)
+                guard let preview = try? await generator.image(at: .zero), !Task.isCancelled else { return }
+                frame = UIImage(cgImage: preview.image)
+            }
     }
 }
 
