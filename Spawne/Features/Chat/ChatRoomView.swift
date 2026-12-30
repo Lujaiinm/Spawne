@@ -1,4 +1,7 @@
 import SwiftUI
+import PhotosUI
+import AVKit
+import UniformTypeIdentifiers
 
 struct ChatRoomView: View {
     let chat: ChatThread
@@ -22,6 +25,27 @@ struct ChatRoomView: View {
     @State private var errorMessage = ""
     @State private var isSending = false
 
+    @State private var showMediaPicker = false
+    @State private var showFiles = false
+    @State private var selectedMedia: PhotosPickerItem?
+    @State private var attachment: DraftAttachment?
+    @State private var uploadedURL: String?
+    @State private var isPreparingMedia = false
+    @State private var showEmoji = false
+    @State private var playbackURL: URL?
+    @State private var player: AVPlayer?
+    private let emojis = ["😀", "😂", "😍", "🥹", "😭", "😎", "🤔", "👏", "👍", "🙌", "❤️", "🔥", "🎮", "🏆", "🎉", "👋"]
+
+    private enum DraftAttachment {
+        case image(UIImage)
+        case video(URL)
+
+        var type: ChatMediaType {
+            if case .video = self { return .video }
+            return .image
+        }
+    }
+
     // MARK: UI states
 
     @State private var draft: String = ""
@@ -31,7 +55,7 @@ struct ChatRoomView: View {
     @State private var typingIdleTask: Task<Void, Never>?
     @State private var lastTypingPublish: ContinuousClock.Instant?
 
-    private static let inviteText = "🎮 Want to squad up? Let's play!"
+    private static let inviteText = ChatService.inviteText
 
     private var title: String {
         chat.title(for: userId)
@@ -115,6 +139,21 @@ struct ChatRoomView: View {
                         Button("Done") { showMembers = false }
                     }
                 }
+            }
+        }
+        .photosPicker(isPresented: $showMediaPicker, selection: $selectedMedia, matching: .any(of: [.images, .videos]))
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image, .movie], allowsMultipleSelection: false) { result in
+            guard !isSending else { return }
+            do {
+                if let file = try result.get().first { try prepareFile(file) }
+            } catch { errorMessage = error.friendlyDescription(action: "open this attachment") }
+        }
+        .task(id: selectedMedia) { await preparePhotoSelection() }
+        .sheet(isPresented: Binding(get: { playbackURL != nil }, set: { if !$0 { playbackURL = nil } })) {
+            if let playbackURL {
+                VideoPlayer(player: player)
+                    .task(id: playbackURL) { player = AVPlayer(url: playbackURL) }
+                    .onDisappear { player?.pause(); player = nil }
             }
         }
         .task(id: reloadID) { await watchMessages() }
@@ -208,6 +247,8 @@ struct ChatRoomView: View {
         isLoadingMessages = messages.isEmpty
         loadError = nil
         var needsInitialRead = true
+        var pendingRead: Task<Void, Never>?
+        defer { pendingRead?.cancel() }
         for await result in ChatService.shared.messages(in: chatId) {
             guard !Task.isCancelled, AuthService.shared.currentUserId == userId else { return }
             isLoadingMessages = false
@@ -218,7 +259,11 @@ struct ChatRoomView: View {
                 if needsInitialRead || incoming != lastMarkedMessageId {
                     needsInitialRead = false
                     lastMarkedMessageId = incoming
-                    await markAsRead()
+                    pendingRead?.cancel()
+                    pendingRead = Task {
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                        await markAsRead()
+                    }
                 }
             case .failure(let error):
                 loadError = error.friendlyDescription(action: "load messages")
@@ -243,12 +288,67 @@ struct ChatRoomView: View {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
         stopTyping()
-        draft = ""
         submit(text)
     }
 
+    private func replaceAttachment(_ next: DraftAttachment?) {
+        if case let .video(url) = attachment { try? FileManager.default.removeItem(at: url) }
+        attachment = next
+        uploadedURL = nil
+    }
+
+    private func prepareFile(_ file: URL) throws {
+        let hasAccess = file.startAccessingSecurityScopedResource()
+        defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+        if values.contentType?.conforms(to: .movie) == true {
+            guard let size = values.fileSize, size <= 100_000_000 else { throw UploadError.videoTooLarge }
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString).appendingPathExtension(file.pathExtension)
+            try FileManager.default.copyItem(at: file, to: copy)
+            replaceAttachment(.video(copy))
+        } else {
+            guard let size = values.fileSize, size <= 10_000_000 else { throw UploadError.imageTooLarge }
+            guard let image = UIImage(data: try Data(contentsOf: file)) else { throw UploadError.invalidImage }
+            replaceAttachment(.image(image))
+        }
+        errorMessage = ""
+    }
+
+    private func preparePhotoSelection() async {
+        guard let item = selectedMedia else { return }
+        isPreparingMedia = true
+        defer { isPreparingMedia = false; selectedMedia = nil }
+        do {
+            if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+                guard let video = try await item.loadTransferable(type: VideoTransferable.self) else {
+                    throw UploadError.invalidVideo
+                }
+                defer { try? FileManager.default.removeItem(at: video.url) }
+                try Task.checkCancellation()
+                try prepareFile(video.url)
+            } else {
+                guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
+                    throw UploadError.invalidImage
+                }
+                try Task.checkCancellation()
+                replaceAttachment(.image(image))
+            }
+            errorMessage = ""
+        } catch is CancellationError {
+        } catch {
+            errorMessage = error.friendlyDescription(action: "open this attachment")
+        }
+    }
+
+    private func inviteCooldown(at date: Date) -> Int {
+        guard let chatID = chat.id else { return 0 }
+        return ChatService.shared.inviteCooldown(chatID: chatID, userID: userId, now: date)
+    }
+
     private func sendInvite() {
-        guard !isSending, chat.id != nil, AuthService.shared.currentUserId == userId else { return }
+        guard !isSending, inviteCooldown(at: .now) == 0,
+              chat.id != nil, AuthService.shared.currentUserId == userId else { return }
         isSending = true
         inviteError = nil
         Task {
@@ -285,8 +385,14 @@ struct ChatRoomView: View {
                 if let inviteError {
                     Text(inviteError).font(.subheadline).foregroundStyle(PT.danger)
                 }
-                PTPrimaryButton(title: isSending ? "Sending…" : "Send invite") { sendInvite() }
-                    .disabled(isSending)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let remaining = inviteCooldown(at: tick.date)
+                    PTPrimaryButton(title: isSending ? "Sending…" : remaining > 0 ? "Send again in \(remaining)s" : "Send invite") {
+                        sendInvite()
+                    }
+                    .disabled(isSending || remaining > 0)
+                    .opacity(remaining > 0 ? 0.45 : 1)
+                }
             }
             .padding(24)
         }
@@ -306,9 +412,20 @@ struct ChatRoomView: View {
         Task {
             defer { isSending = false }
             do {
-                try await ChatService.shared.sendMessage(text, in: chat, from: userId)
+                if let attachment, uploadedURL == nil {
+                    switch attachment {
+                    case .image(let image):
+                        uploadedURL = try await CloudinaryService.shared.uploadPostImage(image)
+                    case .video(let file):
+                        uploadedURL = try await CloudinaryService.shared.uploadPostVideo(from: file)
+                    }
+                }
+                let body = attachment.map { text.isEmpty ? $0.type.label : "\($0.type.label): \(text)" } ?? text
+                try await ChatService.shared.sendMessage(body, in: chat, from: userId,
+                                                         mediaType: attachment?.type, mediaURL: uploadedURL)
+                draft = ""
+                replaceAttachment(nil)
             } catch {
-                if draft.isEmpty { draft = text }
                 errorMessage = error.friendlyDescription(action: "send this message")
             }
         }
@@ -319,6 +436,8 @@ struct ChatRoomView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Button(action: {
+                guard !isSending else { return }
+                replaceAttachment(nil)
                 dismiss()
             }) {
                 Circle()
@@ -366,17 +485,20 @@ struct ChatRoomView: View {
 
             Spacer()
 
-            Button(action: presentInvite) {
-                Image(systemName: "gamecontroller")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(PT.highlight)
-                    .frame(width: 44, height: 44)
-                    .background(PT.card, in: Circle())
-                    .overlay(Circle().strokeBorder(PT.stroke))
+            TimelineView(.periodic(from: .now, by: 1)) { tick in
+                let remaining = inviteCooldown(at: tick.date)
+                Button(action: presentInvite) {
+                    Image(systemName: "gamecontroller")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(remaining > 0 ? ChatPalette.muted : PT.highlight)
+                        .frame(width: 44, height: 44)
+                        .background(PT.card, in: Circle())
+                        .overlay(Circle().strokeBorder(PT.stroke))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending || chat.id == nil || remaining > 0)
+                .accessibilityLabel(remaining > 0 ? "Invite available in \(remaining) seconds" : "Invite to play")
             }
-            .buttonStyle(.plain)
-            .disabled(isSending || chat.id == nil)
-            .accessibilityLabel("Invite to play")
 
         }
         .padding(.horizontal, 18)
@@ -442,7 +564,29 @@ struct ChatRoomView: View {
                             .padding(.horizontal, 4)
                     }
                 }
-                if message.text == Self.inviteText {
+                if let type = message.mediaType, let url = type.deliveryURL(message.mediaURL) {
+                    if type == .image {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFit()
+                            } else if phase.error != nil {
+                                Label("Photo unavailable", systemImage: "photo")
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                        .frame(width: 200, height: 148)
+                        .background(ChatPalette.card)
+                        .clipShape(.rect(cornerRadius: 12))
+                    } else {
+                        Button { playbackURL = url } label: {
+                            ChatVideoThumbnail(url: url, size: CGSize(width: 200, height: 148))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Play video")
+                    }
+                }
+                if message.mediaType == nil && message.text == Self.inviteText {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("Play invite", systemImage: "gamecontroller")
                             .font(.subheadline.weight(.semibold))
@@ -451,7 +595,7 @@ struct ChatRoomView: View {
                     }
                     .padding(14)
                     .ptCard(radius: 16)
-                } else {
+                } else if message.text != message.mediaType?.label {
                     Text(message.text)
                         .font(.system(size: 16))
                         .foregroundColor(isMine ? .white : PT.text)
@@ -474,39 +618,73 @@ struct ChatRoomView: View {
     // MARK: Input
 
     private var inputBar: some View {
-        HStack(spacing: 10) {
-            TextField("", text: typingDraft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
-                .foregroundColor(PT.text)
-                .focused($inputFocused)
-                .submitLabel(.send)
-                .onSubmit {
-                    send()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(ChatPalette.field)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule().stroke(ChatPalette.border, lineWidth: 1)
-                )
-
-            Button(action: {
-                send()
-            }) {
-                ZStack {
-                    Circle().fill(canSend ? ChatPalette.blue : ChatPalette.chip)
-                    if isSending {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(canSend ? Color.black : ChatPalette.muted)
+        VStack(alignment: .leading, spacing: 8) {
+            if let attachment {
+                attachmentPreview(attachment)
+            }
+            if showEmoji {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8)) {
+                    ForEach(emojis, id: \.self) { emoji in
+                        Button(emoji) {
+                            typingDraft.wrappedValue = draft + emoji
+                            showEmoji = false
+                        }
+                        .font(.title3)
+                        .frame(minHeight: 38)
                     }
                 }
-                .frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+                .disabled(isSending)
             }
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
+            HStack(spacing: 8) {
+                Menu {
+                    Button("Photo Library", systemImage: "photo.on.rectangle") { showMediaPicker = true }
+                    Button("Files", systemImage: "folder") { showFiles = true }
+                } label: {
+                    Image(systemName: "paperclip").frame(width: 34, height: 44)
+                }
+                .accessibilityLabel("Attach photo or video")
+                .disabled(isSending || isPreparingMedia)
+                Button { showEmoji.toggle() } label: {
+                    Image(systemName: "face.smiling").frame(width: 34, height: 44)
+                }
+                .accessibilityLabel("Emoji picker")
+                .disabled(isSending)
+
+                TextField("", text: typingDraft, prompt: Text("Message...").foregroundColor(ChatPalette.muted))
+                    .foregroundColor(PT.text)
+                    .focused($inputFocused)
+                    .disabled(isSending)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        send()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(ChatPalette.field)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(ChatPalette.border, lineWidth: 1)
+                    )
+
+                Button(action: {
+                    send()
+                }) {
+                    ZStack {
+                        Circle().fill(canSend ? ChatPalette.blue : ChatPalette.chip)
+                        if isSending {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(canSend ? Color.black : ChatPalette.muted)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                }
+                .disabled(!canSend)
+                .accessibilityLabel(attachment.map { "Send \($0.type.label.lowercased())" } ?? "Send")
+            }
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)
@@ -514,10 +692,76 @@ struct ChatRoomView: View {
         .background(ChatPalette.background)
     }
 
+    private func attachmentPreview(_ attachment: DraftAttachment) -> some View {
+        HStack(spacing: 12) {
+            switch attachment {
+            case .image(let image):
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 72, height: 64)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .accessibilityLabel("Selected photo")
+            case .video(let file):
+                Button { playbackURL = file } label: {
+                    ChatVideoThumbnail(url: file, size: CGSize(width: 72, height: 64))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview selected video")
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(attachment.type.label).font(.subheadline.weight(.semibold))
+                Text(isSending ? "Sending…" : "Tap the up arrow to send")
+                    .font(.caption)
+                    .foregroundStyle(ChatPalette.muted)
+            }
+            Spacer()
+            Button("Remove attachment", systemImage: "xmark.circle") { replaceAttachment(nil) }
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+                .disabled(isSending)
+        }
+        .padding(8)
+        .ptCard(radius: 12)
+    }
+
     private var canSend: Bool {
         !isSending && chat.id != nil &&
-            !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            draft.utf8.count <= 4000
+            !isPreparingMedia && (attachment != nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) &&
+            draft.utf8.count <= (attachment == nil ? 4000 : 3993)
+    }
+}
+
+private struct ChatVideoThumbnail: View {
+    let url: URL
+    let size: CGSize
+    @State private var frame: UIImage?
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if let frame {
+                    Image(uiImage: frame).resizable().scaledToFill()
+                }
+            }
+            .background(ChatPalette.card)
+            .overlay {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.white)
+                    .shadow(radius: 4)
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: 12))
+            .task(id: url) {
+                frame = nil
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 400, height: 400)
+                guard let preview = try? await generator.image(at: .zero), !Task.isCancelled else { return }
+                frame = UIImage(cgImage: preview.image)
+            }
     }
 }
 

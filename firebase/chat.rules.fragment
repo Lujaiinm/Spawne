@@ -51,10 +51,21 @@
         function thread() {
           return /databases/$(database)/documents/chats/$(chatId);
         }
+        function validAttachment(data) {
+          let keys = data.keys();
+          return !keys.hasAny(['mediaType', 'mediaURL'])
+            || (keys.hasAll(['mediaType', 'mediaURL'])
+                && data.mediaType in ['image', 'video']
+                && data.mediaURL is string && data.mediaURL.size() <= 2048
+                && data.mediaURL.matches(
+                  'https://res[.]cloudinary[.]com/yrd9kv1p/' + data.mediaType + '/upload/.+'));
+        }
+
         allow get, list: if member(get(thread()).data);
         allow create: if member(get(thread()).data)
           && request.resource.data.keys().hasAll(['senderId', 'senderName', 'text', 'sentAt'])
-          && request.resource.data.keys().hasOnly(['senderId', 'senderName', 'text', 'sentAt'])
+          && request.resource.data.keys().hasOnly(['senderId', 'senderName', 'text', 'sentAt', 'mediaType', 'mediaURL'])
+          && validAttachment(request.resource.data)
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.senderName == get(thread()).data.memberNames[request.auth.uid]
           && request.resource.data.text is string

@@ -41,9 +41,10 @@ struct NotificationsView: View {
     @State private var onlyUnread = false
 
     private var visibleItems: [NotificationItem] {
-        if onlyUnread { return inbox.unread }
-        let unreadIDs = Set(inbox.unread.compactMap(\.id))
-        return (inbox.unread + inbox.history.filter { item in
+        let unread = inbox.visibleUnread
+        if onlyUnread { return unread.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) } }
+        let unreadIDs = Set(unread.compactMap(\.id))
+        return (unread + inbox.history.filter { item in
             guard let id = item.id else { return true }
             return !unreadIDs.contains(id)
         }).sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }

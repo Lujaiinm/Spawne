@@ -363,7 +363,7 @@ private struct UploadProblem: Decodable {
 
 // MARK: - Errors
 
-private enum UploadError: LocalizedError {
+enum UploadError: LocalizedError {
 
     case configuration
     case invalidImage
