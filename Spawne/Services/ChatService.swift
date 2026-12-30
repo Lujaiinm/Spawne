@@ -14,6 +14,22 @@ final class ChatService {
 
     private let database = Firestore.firestore()
 
+    static let inviteText = "🎮 Want to squad up? Let's play!"
+    private let sendInterval: Duration = .seconds(1)
+    private let inviteInterval: TimeInterval = 30
+    private var lastSent: [String: ContinuousClock.Instant] = [:]
+    private var inFlight: Set<String> = []
+
+    func inviteCooldown(chatID: String, userID: String, now: Date = .now) -> Int {
+        let key = inviteKey(chatID: chatID, userID: userID)
+        let sent = UserDefaults.standard.double(forKey: key)
+        return max(0, min(Int(inviteInterval), Int(ceil(sent + inviteInterval - now.timeIntervalSince1970))))
+    }
+
+    private func inviteKey(chatID: String, userID: String) -> String {
+        "spawne.invite.\(userID).\(chatID)"
+    }
+
     private init() {}
 
     private var chats: CollectionReference {
@@ -122,6 +138,18 @@ final class ChatService {
               (mediaType == nil && mediaURL == nil) || mediaType?.deliveryURL(mediaURL) != nil else {
             throw URLError(.noPermissionsToReadFile)
         }
+        let isInvite = mediaType == nil && text == Self.inviteText
+        if isInvite {
+            let remaining = inviteCooldown(chatID: chatId, userID: userId)
+            guard remaining == 0 else { throw SendLimit.invite(remaining) }
+        }
+        let now = ContinuousClock.now
+        if let last = lastSent[userId], last.duration(to: now) < sendInterval {
+            throw SendLimit.message
+        }
+        guard inFlight.insert(userId).inserted else { throw SendLimit.message }
+        defer { inFlight.remove(userId) }
+
         let senderName = chat.memberNames[userId] ?? "Player"
         let chatReference = chats.document(chatId)
         let message = ChatMessage(senderId: userId, senderName: senderName, text: text,
@@ -160,6 +188,23 @@ final class ChatService {
         batch.updateData(chatUpdate, forDocument: chatReference)
 
         try await batch.commit()
+        lastSent[userId] = .now
+        if isInvite {
+            UserDefaults.standard.set(Date.now.timeIntervalSince1970,
+                                      forKey: inviteKey(chatID: chatId, userID: userId))
+        }
+    }
+
+    private enum SendLimit: LocalizedError {
+        case message
+        case invite(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .message: "Wait a second before sending again."
+            case .invite(let seconds): "You can send another invite in \(seconds)s."
+            }
+        }
     }
 
     func markAsRead(chatId: String, userId: String) async throws {

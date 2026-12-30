@@ -55,7 +55,7 @@ struct ChatRoomView: View {
     @State private var typingIdleTask: Task<Void, Never>?
     @State private var lastTypingPublish: ContinuousClock.Instant?
 
-    private static let inviteText = "🎮 Want to squad up? Let's play!"
+    private static let inviteText = ChatService.inviteText
 
     private var title: String {
         chat.title(for: userId)
@@ -247,6 +247,8 @@ struct ChatRoomView: View {
         isLoadingMessages = messages.isEmpty
         loadError = nil
         var needsInitialRead = true
+        var pendingRead: Task<Void, Never>?
+        defer { pendingRead?.cancel() }
         for await result in ChatService.shared.messages(in: chatId) {
             guard !Task.isCancelled, AuthService.shared.currentUserId == userId else { return }
             isLoadingMessages = false
@@ -257,7 +259,11 @@ struct ChatRoomView: View {
                 if needsInitialRead || incoming != lastMarkedMessageId {
                     needsInitialRead = false
                     lastMarkedMessageId = incoming
-                    await markAsRead()
+                    pendingRead?.cancel()
+                    pendingRead = Task {
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                        await markAsRead()
+                    }
                 }
             case .failure(let error):
                 loadError = error.friendlyDescription(action: "load messages")
@@ -335,8 +341,14 @@ struct ChatRoomView: View {
         }
     }
 
+    private func inviteCooldown(at date: Date) -> Int {
+        guard let chatID = chat.id else { return 0 }
+        return ChatService.shared.inviteCooldown(chatID: chatID, userID: userId, now: date)
+    }
+
     private func sendInvite() {
-        guard !isSending, chat.id != nil, AuthService.shared.currentUserId == userId else { return }
+        guard !isSending, inviteCooldown(at: .now) == 0,
+              chat.id != nil, AuthService.shared.currentUserId == userId else { return }
         isSending = true
         inviteError = nil
         Task {
@@ -373,8 +385,14 @@ struct ChatRoomView: View {
                 if let inviteError {
                     Text(inviteError).font(.subheadline).foregroundStyle(PT.danger)
                 }
-                PTPrimaryButton(title: isSending ? "Sending…" : "Send invite") { sendInvite() }
-                    .disabled(isSending)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let remaining = inviteCooldown(at: tick.date)
+                    PTPrimaryButton(title: isSending ? "Sending…" : remaining > 0 ? "Send again in \(remaining)s" : "Send invite") {
+                        sendInvite()
+                    }
+                    .disabled(isSending || remaining > 0)
+                    .opacity(remaining > 0 ? 0.45 : 1)
+                }
             }
             .padding(24)
         }
@@ -467,17 +485,20 @@ struct ChatRoomView: View {
 
             Spacer()
 
-            Button(action: presentInvite) {
-                Image(systemName: "gamecontroller")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(PT.highlight)
-                    .frame(width: 44, height: 44)
-                    .background(PT.card, in: Circle())
-                    .overlay(Circle().strokeBorder(PT.stroke))
+            TimelineView(.periodic(from: .now, by: 1)) { tick in
+                let remaining = inviteCooldown(at: tick.date)
+                Button(action: presentInvite) {
+                    Image(systemName: "gamecontroller")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(remaining > 0 ? ChatPalette.muted : PT.highlight)
+                        .frame(width: 44, height: 44)
+                        .background(PT.card, in: Circle())
+                        .overlay(Circle().strokeBorder(PT.stroke))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSending || chat.id == nil || remaining > 0)
+                .accessibilityLabel(remaining > 0 ? "Invite available in \(remaining) seconds" : "Invite to play")
             }
-            .buttonStyle(.plain)
-            .disabled(isSending || chat.id == nil)
-            .accessibilityLabel("Invite to play")
 
         }
         .padding(.horizontal, 18)

@@ -49,12 +49,19 @@ final class InboxStore: ObservableObject {
     private var unreadListener: ListenerRegistration?
     private var generation = UUID()
     private var serverUnreadIDs: Set<String>?
+    private var awaitingFirstUnread = false
+    private var queuedToastIDs: Set<String> = []
+    private var toastTask: Task<Void, Never>?
+    private var lastToastTime: ContinuousClock.Instant?
 
     private init() {}
 
     func start() {
         guard let id = AuthService.shared.currentUserId else { return }
-        if userID != id { stop() }
+        if userID != id {
+            stop()
+            awaitingFirstUnread = true
+        }
         guard historyListener == nil, unreadListener == nil else { return }
         userID = id
         let session = generation
@@ -87,6 +94,8 @@ final class InboxStore: ObservableObject {
         isLoading = true
         markingAllRead = false
         toast = nil
+        awaitingFirstUnread = false
+        lastToastTime = nil
         pendingChatId = nil
         activeChatId = nil
     }
@@ -131,15 +140,42 @@ final class InboxStore: ObservableObject {
             toast = nil
         }
         guard isServer else { return }
-        if let previous = serverUnreadIDs,
-           let newest = unread.first(where: { item in
-               guard let id = item.id, !previous.contains(id) else { return false }
-               return item.chatId == nil || item.chatId != activeChatId
-           }) {
+
+        let newlyUnread = serverUnreadIDs.map { ids.subtracting($0) } ?? (awaitingFirstUnread ? ids : [])
+        serverUnreadIDs = ids
+        awaitingFirstUnread = false
+        queuedToastIDs.formIntersection(ids)
+        queuedToastIDs.formUnion(newlyUnread)
+        guard !queuedToastIDs.isEmpty, toastTask == nil else { return }
+
+        // Coalesce bursts locally while keeping every alert available in Inbox.
+        let session = generation
+        let now = ContinuousClock.now
+        let earliest = lastToastTime?.advanced(by: .seconds(3)) ?? now
+        toastTask = Task {
+            do { try await Task.sleep(until: max(earliest, now.advanced(by: .milliseconds(450)))) }
+            catch { return }
+            guard isCurrent(session) else { return }
+            toastTask = nil
+            showQueuedToast()
+        }
+    }
+
+    private func showQueuedToast() {
+        let pending = unread.filter { item in
+            guard let id = item.id, queuedToastIDs.contains(id) else { return false }
+            return item.chatId == nil || item.chatId != activeChatId
+        }
+        queuedToastIDs.removeAll()
+        guard let newest = pending.first else { return }
+        lastToastTime = .now
+        if pending.count == 1 {
             toast = ToastData(style: newest.category.style, title: newest.title, message: newest.body,
                               chatId: newest.chatId, notificationID: newest.id)
+        } else {
+            toast = ToastData(style: newest.category.style, title: "\(pending.count) unread notifications",
+                              message: newest.title, chatId: newest.chatId, notificationID: newest.id)
         }
-        serverUnreadIDs = ids
     }
 
     private func isCurrent(_ session: UUID) -> Bool {
@@ -160,6 +196,9 @@ final class InboxStore: ObservableObject {
         historyListener = nil
         unreadListener = nil
         serverUnreadIDs = nil
+        toastTask?.cancel()
+        toastTask = nil
+        queuedToastIDs.removeAll()
         markingAllRead = false
     }
 }
