@@ -61,6 +61,19 @@ saved to `users/{uid}/pastPets` in the commit that starts the next streak. Other
 read `playerPets/{uid}`, which the rules accept only if it equals the real streak, and
 only if the profile is shared and not private.
 
+## Achievements and daily goals
+
+Both pay Spawne Points when the player taps Claim, so there is always a next goal, and the
+points lead back to Rewards.
+
+- **18 achievements** pay once, from 50 to 1,000 SP. The claimed ones are in `achievements`.
+- **Daily goals** start again at midnight, Bahrain time: log in (10 SP), play the Daily Drop
+  (15), get 2 answers right (25), and claim all three (30). Up to 80 SP a day. They are in
+  `dailyGoals` `{day, done}`, and `checkIns` counts the days the login was claimed.
+
+The rules check that the goal is really reached, that the reward is exact and that it is paid
+only once. Goals and rewards are in `AchievementRules.swift` and in the rules file: change both.
+
 The evening reminder is a local notification. It needs no server and no Firebase setup.
 
 Streak Shields: earned every 7 streak days or bought for 300 SP (max 2). A shield is
@@ -84,7 +97,8 @@ new rules and update everyone's app at the same time.
 
 Nothing else in the app writes the protected fields (`points`, `streakCount`,
 `bestStreakCount`, `lastDropDay`, `streakShields`, `dropsPlayed`, `perfectDrops`,
-`totalCorrect`, `claimedRewards`, `equippedCosmetics`, `powerUps`, `petItems`, `petOutfit`). Profile, status and Guardian
+`totalCorrect`, `claimedRewards`, `equippedCosmetics`, `powerUps`, `petItems`, `petOutfit`,
+`achievements`, `dailyGoals`, `checkIns`). Profile, status and Guardian
 writes are unaffected.
 
 ## Testing the rules

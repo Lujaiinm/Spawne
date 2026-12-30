@@ -37,6 +37,9 @@ Below, TODAY means the number of the demo day. All values must be of type **numb
 4. **Accessories.** In Rewards tap the Royal Crown to try it on, then tap the Ghutra to compare. Buy the
    Ghutra: the pet wears it for real. Then buy the
    Cool Shades and the Bow Tie: all three are worn together. Tap one again to take it off.
+   **Daily goals and achievements.** Open them from the Daily Drop. Claim "Log in today", "Play the Daily
+   Drop" and "Get 2 answers right", then the bonus. Claim "It Hatched!" and "Full Look". The balance goes up
+   each time. To show the daily goals again, delete the `dailyGoals` field.
 5. **Profile and friends.** Show your profile, then open your profile from the friend's account: same
    pet, same streak number.
 6. **Later stages.** Set `streakCount` to 7, 14, 30 and 60 one after the other. The pet and flame change live.
@@ -51,9 +54,11 @@ Below, TODAY means the number of the demo day. All values must be of type **numb
 - **Why not call the API from every phone?** It returns the correct answers with the questions, so
   players could read them. The admin import keeps the answers on the server.
 - **Can someone change their points or streak?** No. The Firestore rules recalculate every change. There
-  are 47 automated tests for this in `firebase/tests`.
+  are 53 automated tests for this in `firebase/tests`.
 - **Why would users come back?** The pet grows for 60 days and can be lost, others can see it, and
   power-ups are used up, so points always have a purpose.
+- **What are achievements for?** They pay Spawne Points, which buy power-ups, accessories and themes. Daily
+  goals give a reason to open the app every day, and achievements give long-term goals.
 - **What if the API is down?** Questions are already saved for months, and there are 42 built-in ones.
 - **Is the reminder a push notification?** It is a local notification scheduled on the phone, so it works
   offline and with the app closed. It is cancelled or moved when you play.

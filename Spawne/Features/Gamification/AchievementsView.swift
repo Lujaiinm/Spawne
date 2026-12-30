@@ -4,6 +4,7 @@ struct AchievementsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = DropStore.shared
     @State private var filter: Filter = .all
+    @State private var claimCount = 0
 
     private enum Filter: String, CaseIterable {
         case all = "All"
@@ -11,83 +12,21 @@ struct AchievementsView: View {
         case inProgress = "In progress"
     }
 
-    private struct Achievement: Identifiable {
-        let id: String
-        let title: String
-        let detail: String
-        let icon: String
-        let progress: Int
-        let goal: Int
-
-        var isUnlocked: Bool { progress >= goal }
-    }
-
-    private var achievements: [Achievement] {
-        [
-            Achievement(
-                id: "first_pulse",
-                title: "First Pulse",
-                detail: "Complete your first Daily Drop.",
-                icon: "bolt.fill",
-                // bestStreakCount also covers players who played before Sprint 4.
-                progress: (store.dropsPlayed > 0 || store.bestStreakCount > 0) ? 1 : 0,
-                goal: 1
-            ),
-            Achievement(
-                id: "perfect_drop",
-                title: "Perfect Drop",
-                detail: "Answer all three Daily Drop questions correctly.",
-                icon: "star.fill",
-                progress: min(store.perfectDrops, 1),
-                goal: 1
-            ),
-            Achievement(
-                id: "on_a_roll",
-                title: "On a Roll",
-                detail: "Build a seven-day streak.",
-                icon: "flame.fill",
-                progress: min(store.bestStreakCount, 7),
-                goal: 7
-            ),
-            Achievement(
-                id: "twelve_day_legend",
-                title: "12-Day Legend",
-                detail: "Reach the 12-day streak milestone.",
-                icon: "crown.fill",
-                progress: min(store.bestStreakCount, 12),
-                goal: 12
-            ),
-            Achievement(
-                id: "sharp_shooter",
-                title: "Sharp Shooter",
-                detail: "Get 30 Daily Drop answers right.",
-                icon: "scope",
-                progress: min(store.totalCorrect, 30),
-                goal: 30
-            ),
-            Achievement(
-                id: "theme_collector",
-                title: "Style Collector",
-                detail: "Buy three reward themes. The free Neon Fade theme does not count.",
-                icon: "paintpalette.fill",
-                progress: min(store.purchasedThemeCount, 3),
-                goal: 3
-            )
-        ]
-    }
+    private var achievements: [Achievement] { AchievementCatalog.all }
 
     private var unlockedCount: Int {
-        achievements.filter(\.isUnlocked).count
+        achievements.filter { store.isUnlocked($0) }.count
     }
 
+    /// Rewards that are ready come first, then the ones in progress, then the claimed ones.
     private var visibleAchievements: [Achievement] {
+        let ready = achievements.filter { store.canClaim($0) }
+        let locked = achievements.filter { !store.isUnlocked($0) }
+        let claimed = achievements.filter { store.claimedAchievements.contains($0.id) }
         switch filter {
-        case .all:
-            return achievements
-        case .unlocked:
-            return achievements.filter(\.isUnlocked)
-        case .inProgress:
-            return achievements.filter { !$0.isUnlocked }
+        case .all: return ready + locked + claimed
+        case .unlocked: return ready + claimed
+        case .inProgress: return locked
         }
     }
 
@@ -102,7 +41,7 @@ struct AchievementsView: View {
                 PTIconHeader(
                     icon: "trophy",
                     tint: gold,
-                    caption: "Progress & badges",
+                    caption: "Goals that pay Spawne Points",
                     title: "Achievements"
                 ) {
                     dismiss()
@@ -110,6 +49,7 @@ struct AchievementsView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
+                        dailyGoalsCard
                         summaryCard
                         filterPills
 
@@ -133,6 +73,7 @@ struct AchievementsView: View {
             }
         }
         .task { store.start() }
+        .sensoryFeedback(.success, trigger: claimCount)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -141,7 +82,7 @@ struct AchievementsView: View {
 
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("UNLOCKED")
+            Text("ACHIEVEMENTS UNLOCKED")
                 .font(.system(size: 9, weight: .bold))
                 .tracking(1.4)
                 .foregroundColor(PT.textSecondary)
@@ -160,7 +101,8 @@ struct AchievementsView: View {
             HStack {
                 Label("Best streak: \(store.bestStreakCount) \(store.bestStreakCount == 1 ? "day" : "days")", systemImage: "flame.fill")
                 Spacer()
-                Text("\(store.points) SP")
+                Text("\(store.points.formatted()) SP")
+                    .contentTransition(.numericText())
             }
             .font(.system(size: 10, weight: .semibold))
             .foregroundColor(PT.textSecondary)
@@ -212,10 +154,86 @@ struct AchievementsView: View {
         }
     }
 
+    // MARK: Daily goals
+
+    private var dailyGoalsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Daily goals")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(PT.text)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("New at midnight")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(PT.textSecondary)
+            }
+
+            ForEach(DailyGoal.allCases) { goal in
+                HStack(spacing: 12) {
+                    Image(systemName: goal.icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(store.isReached(goal) ? mint : PT.textSecondary)
+                        .frame(width: 22)
+                        .accessibilityHidden(true)
+                    Text(goal.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(PT.text)
+                    Spacer(minLength: 4)
+                    rewardStatus(goal.reward, name: goal.title, isClaimed: store.isClaimed(goal),
+                                 canClaim: store.canClaim(goal)) {
+                        claim { try await store.claimDailyGoal(goal) }
+                    }
+                }
+                .frame(minHeight: 32)
+            }
+        }
+        .padding(16)
+        .ptCard(radius: 20, stroke: gold.opacity(0.35))
+    }
+
+    // MARK: Claiming
+
+    @ViewBuilder
+    private func rewardStatus(_ reward: Int, name: String, isClaimed: Bool, canClaim: Bool,
+                              action: @escaping () -> Void) -> some View {
+        if isClaimed {
+            Label("Claimed", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(mint)
+        } else if canClaim {
+            Button("Claim \(reward) SP", action: action)
+                .font(.system(size: 12, weight: .bold))
+                .buttonStyle(.borderedProminent)
+                .tint(PT.accent)
+                .disabled(store.isUpdatingReward)
+                .accessibilityLabel("Claim \(reward) points for \(name)")
+        } else {
+            Text("+\(reward) SP")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(gold)
+        }
+    }
+
+    private func claim(_ action: @escaping () async throws -> Void) {
+        let session = store.accountSessionID
+        Task {
+            do {
+                try await action()
+                claimCount += 1
+            } catch {
+                guard store.accountSessionID == session, !(error is CancellationError) else { return }
+                store.issue = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: Achievement cards
 
     private func achievementCard(_ achievement: Achievement) -> some View {
-        let tint = achievement.isUnlocked ? mint : PT.highlight
+        let isUnlocked = store.isUnlocked(achievement)
+        let progress = store.progress(of: achievement)
+        let tint = isUnlocked ? mint : PT.highlight
 
         return HStack(spacing: 14) {
             PTIconTile(systemName: achievement.icon, tint: tint, size: 44)
@@ -228,30 +246,27 @@ struct AchievementsView: View {
                 Text(achievement.detail)
                     .font(.system(size: 11))
                     .foregroundColor(PT.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                if achievement.isUnlocked {
-                    Label("Unlocked", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(mint)
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        progressBar(
-                            value: achievement.progress,
-                            goal: achievement.goal,
-                            tint: tint
-                        )
-                        Text("\(achievement.progress) of \(achievement.goal) complete")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(PT.textSecondary)
-                    }
+                if !isUnlocked {
+                    progressBar(value: progress, goal: achievement.goal, tint: tint)
+                    Text("\(progress) of \(achievement.goal) complete")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(PT.textSecondary)
                 }
             }
 
             Spacer(minLength: 0)
+
+            rewardStatus(achievement.reward, name: achievement.title,
+                         isClaimed: store.claimedAchievements.contains(achievement.id),
+                         canClaim: store.canClaim(achievement)) {
+                claim { try await store.claimAchievement(achievement) }
+            }
         }
         .padding(14)
-        .ptCard(radius: 18)
-        .accessibilityElement(children: .combine)
+        .ptCard(radius: 18, stroke: store.canClaim(achievement) ? gold.opacity(0.5) : PT.stroke)
+        .accessibilityElement(children: .contain)
     }
 
     private func progressBar(value: Int, goal: Int, tint: Color) -> some View {

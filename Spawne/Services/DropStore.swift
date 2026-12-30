@@ -25,6 +25,8 @@ nonisolated enum DropStoreError: LocalizedError {
     case powerUpLimitReached
     case powerUpUnavailable
     case questionsChanged
+    case goalNotReached
+    case alreadyClaimed
 
     var errorDescription: String? {
         switch self {
@@ -64,6 +66,10 @@ nonisolated enum DropStoreError: LocalizedError {
             return "This power-up can't be used right now. Nothing was taken from you."
         case .questionsChanged:
             return "Today's questions were just updated. Please answer the new ones."
+        case .goalNotReached:
+            return "You haven't reached this goal yet."
+        case .alreadyClaimed:
+            return "You already claimed these points."
         }
     }
 }
@@ -212,6 +218,13 @@ final class DropStore: ObservableObject {
     @Published private(set) var petOutfit: [PetSlot: String] = [:]
     @Published private(set) var pastPets: [PastPet] = []
 
+    /// Achievements whose points were already paid out.
+    @Published private(set) var claimedAchievements: Set<String> = []
+    /// Days on which the daily login was claimed.
+    @Published private(set) var checkIns = 0
+    @Published private var dailyGoalsDay: Int?
+    @Published private var dailyGoalsDone: [String] = []
+
     /// Today's questions from the API. `questionSource` is nil until the server has answered.
     @Published private(set) var apiQuestions: [DailyDropQuestion] = []
     @Published private(set) var questionSource: DailyDropRecord.Source?
@@ -297,6 +310,54 @@ final class DropStore: ObservableObject {
     /// Paid themes only; the free default theme does not count as a purchase.
     var purchasedThemeCount: Int {
         claimedRewards.filter { $0 != RewardCatalog.defaultThemeID && RewardCatalog.isKnown($0) }.count
+    }
+
+    // MARK: Achievements and daily goals
+
+    func progress(of achievement: Achievement) -> Int {
+        let value: Int
+        switch achievement.stat {
+        case .bestStreak: value = bestStreakCount
+        case .dropsPlayed: value = dropsPlayed
+        case .perfectDrops: value = perfectDrops
+        case .totalCorrect: value = totalCorrect
+        case .checkIns: value = checkIns
+        case .themes: value = purchasedThemeCount
+        case .petItems: value = petItems.count
+        case .petOutfit: value = petOutfit.count
+        }
+        return min(value, achievement.goal)
+    }
+
+    /// Stays unlocked after it is claimed, even if the pet's outfit changes later.
+    func isUnlocked(_ achievement: Achievement) -> Bool {
+        claimedAchievements.contains(achievement.id) || progress(of: achievement) >= achievement.goal
+    }
+
+    func canClaim(_ achievement: Achievement) -> Bool {
+        isReady && !claimedAchievements.contains(achievement.id) && isUnlocked(achievement)
+    }
+
+    func isClaimed(_ goal: DailyGoal) -> Bool {
+        dailyGoalsDay == today && dailyGoalsDone.contains(goal.rawValue)
+    }
+
+    func isReached(_ goal: DailyGoal) -> Bool {
+        switch goal {
+        case .login: return isReady
+        case .play: return lastDropDay == today
+        case .twoRight: return (todayRecord?.correctCount ?? 0) >= 2
+        case .allDone: return isClaimed(.login) && isClaimed(.play) && isClaimed(.twoRight)
+        }
+    }
+
+    func canClaim(_ goal: DailyGoal) -> Bool {
+        isReady && !isClaimed(goal) && isReached(goal)
+    }
+
+    /// Shown next to the link, so the player knows something is waiting.
+    var claimableCount: Int {
+        AchievementCatalog.all.filter { canClaim($0) }.count + DailyGoal.allCases.filter { canClaim($0) }.count
     }
 
     // MARK: Startup and listening
@@ -578,6 +639,12 @@ final class DropStore: ObservableObject {
         powerUps = PowerUp.held(in: data)
         petItems = Set(data["petItems"] as? [String] ?? [])
         petOutfit = PetCatalog.outfit(from: data["petOutfit"])
+
+        claimedAchievements = Set(data["achievements"] as? [String] ?? [])
+        checkIns = FirestoreValue.int(data["checkIns"]) ?? 0
+        let goals = data["dailyGoals"] as? [String: Any]
+        dailyGoalsDay = FirestoreValue.int(goals?["day"])
+        dailyGoalsDone = goals?["done"] as? [String] ?? []
         updateReminder()
     }
 
@@ -1140,9 +1207,44 @@ final class DropStore: ObservableObject {
         }
     }
 
-    /// Takes the price and applies `change` in one transaction, using the balance on the server.
+    /// Pays an achievement's points once. The rules check the goal and the amount again.
+    func claimAchievement(_ achievement: Achievement) async throws {
+        guard isUnlocked(achievement) else { throw DropStoreError.goalNotReached }
+        let id = achievement.id
+        try await changePoints(by: achievement.reward) { data in
+            let claimed = data["achievements"] as? [String] ?? []
+            guard !claimed.contains(id) else { throw DropStoreError.alreadyClaimed }
+            return ["achievements": claimed + [id]]
+        }
+    }
+
+    /// Pays one of today's goals. The day is compared with the server's clock.
+    func claimDailyGoal(_ goal: DailyGoal) async throws {
+        refreshDay()
+        guard isReached(goal) else { throw DropStoreError.goalNotReached }
+        let day = today
+        try await changePoints(by: goal.reward) { data in
+            let saved = data["dailyGoals"] as? [String: Any] ?? [:]
+            let done = FirestoreValue.int(saved["day"]) == day ? (saved["done"] as? [String] ?? []) : []
+            guard !done.contains(goal.rawValue) else { throw DropStoreError.alreadyClaimed }
+
+            let goals: [String: Any] = ["day": day, "done": done + [goal.rawValue]]
+            var fields: [String: Any] = ["dailyGoals": goals]
+            if goal == .login { fields["checkIns"] = (FirestoreValue.int(data["checkIns"]) ?? 0) + 1 }
+            return fields
+        }
+    }
+
     private func purchase(
         cost: Int,
+        change: @escaping @Sendable ([String: Any]) throws -> [String: Any]
+    ) async throws {
+        try await changePoints(by: -cost, change: change)
+    }
+
+    /// Adds or takes points and applies `change` in one transaction, using the balance on the server.
+    private func changePoints(
+        by amount: Int,
         change: @escaping @Sendable ([String: Any]) throws -> [String: Any]
     ) async throws {
         guard isReady else { throw DropStoreError.notReady }
@@ -1158,11 +1260,9 @@ final class DropStore: ObservableObject {
             do {
                 let data = try transaction.getDocument(reference).data() ?? [:]
                 var fields = try change(data)
-                guard let remaining = GamificationRules.balanceAfterPurchase(
-                    currentPoints: FirestoreValue.int(data["points"]) ?? 0,
-                    rewardCost: cost
-                ) else { throw DropStoreError.insufficientPoints }
-                fields["points"] = remaining
+                let balance = (FirestoreValue.int(data["points"]) ?? 0) + amount
+                guard balance >= 0 else { throw DropStoreError.insufficientPoints }
+                fields["points"] = balance
                 fields["updatedAt"] = FieldValue.serverTimestamp()
                 transaction.updateData(fields, forDocument: reference)
             } catch {

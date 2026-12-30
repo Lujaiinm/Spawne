@@ -718,3 +718,89 @@ describe('Exact write formats used by DropStore.swift', () => {
     }));
   });
 });
+
+describe('Achievements and daily goals', () => {
+  const claim = (db, achievements, points, extra = {}) =>
+    updateDoc(userRef(db), { achievements, points, updatedAt: serverTimestamp(), ...extra });
+  const goal = (db, done, points, extra = {}, day = today()) =>
+    updateDoc(userRef(db), { dailyGoals: { day, done }, points, updatedAt: serverTimestamp(), ...extra });
+
+  test('an achievement pays its exact points, once, and only when reached', async () => {
+    await seed('users/noor', { points: 100, bestStreakCount: 7, totalCorrect: 29 });
+    const db = player();
+    await assertFails(claim(db, ['on_a_roll'], 9999));
+    await assertFails(claim(db, ['twelve_day_legend'], 300)); // streak too short
+    await assertFails(claim(db, ['sharp_shooter'], 250)); // 29 of 30
+    await assertFails(claim(db, ['made_up'], 150));
+    await assertFails(claim(db, ['first_pulse', 'on_a_roll'], 300)); // two at once
+    await assertFails(claim(db, ['on_a_roll'], 250, { bestStreakCount: 60 }));
+    await assertFails(claim(player('someone'), ['on_a_roll'], 250));
+    await assertSucceeds(claim(db, ['on_a_roll'], 250));
+    await assertFails(claim(db, ['on_a_roll', 'on_a_roll'], 400));
+    await assertFails(claim(db, [], 250)); // cannot be reset and claimed again
+    await assertSucceeds(claim(db, ['on_a_roll', 'first_pulse'], 300));
+  });
+
+  test('collection achievements count what the player really owns', async () => {
+    await seed('users/noor', {
+      points: 0, claimedRewards: ['neon_fade', 'solar_flare', 'midnight_grid'],
+      petItems: ['head_crown', 'face_shades', 'neck_medal'], petOutfit: { head: 'head_crown', face: 'face_shades' }
+    });
+    const db = player();
+    await assertFails(claim(db, ['theme_collector'], 300)); // the free theme does not count
+    await assertFails(claim(db, ['full_look'], 150));
+    await assertFails(claim(db, ['full_wardrobe'], 750));
+    await assertSucceeds(claim(db, ['dressed_up'], 50));
+    await assertSucceeds(updateDoc(userRef(db), {
+      petOutfit: { head: 'head_crown', face: 'face_shades', neck: 'neck_medal' }, updatedAt: serverTimestamp()
+    }));
+    await assertSucceeds(claim(db, ['dressed_up', 'full_look'], 200));
+    await seed('users/noor', { points: 0, claimedRewards: ['solar_flare', 'midnight_grid', 'aqua_pulse'] });
+    await assertSucceeds(claim(db, ['theme_collector'], 300));
+  });
+
+  test('daily login pays once a day and counts the day', async () => {
+    await seed('users/noor', { points: 0, checkIns: 4, dailyGoals: { day: today() - 1, done: ['login', 'play'] } });
+    const db = player();
+    await assertFails(goal(db, ['login'], 10)); // the day must be counted
+    await assertFails(goal(db, ['login'], 10, { checkIns: 6 }));
+    await assertFails(goal(db, ['login'], 10, { checkIns: 5 }, today() + 1)); // phone date changed
+    await assertFails(goal(db, ['login'], 50, { checkIns: 5 }));
+    await assertSucceeds(goal(db, ['login'], 10, { checkIns: 5 }));
+    await assertFails(goal(db, ['login', 'login'], 20, { checkIns: 6 }));
+    await assertFails(goal(db, ['login'], 20, { checkIns: 6 }));
+    await assertFails(updateDoc(userRef(db), { checkIns: 30 }));
+  });
+
+  test('play, two right and the bonus need the real result', async () => {
+    await seedApiDay();
+    await seed('users/noor', { points: 0 });
+    const db = player();
+    await assertSucceeds(goal(db, ['login'], 10, { checkIns: 1 }));
+    await assertFails(goal(db, ['login', 'play'], 25));
+    await assertFails(goal(db, ['login', 'two_right'], 35));
+    await assertFails(goal(db, ['login', 'all_done'], 40));
+    await lockApi(db, ['B', 'A', 'C']);
+    await assertFails(goal(db, ['login', 'two_right'], 35)); // locked but not scored
+    await assertSucceeds(scoreDay(db, 'noor', today(), KEY)); // 80 SP
+    await assertSucceeds(goal(db, ['login', 'play'], 105));
+    await assertFails(goal(db, ['login', 'play', 'all_done'], 135));
+    await assertSucceeds(goal(db, ['login', 'play', 'two_right'], 130));
+    await assertSucceeds(goal(db, ['login', 'play', 'two_right', 'all_done'], 160));
+  });
+
+  test('one right answer is not enough for the two-right goal', async () => {
+    await seedApiDay();
+    await seed('users/noor', { points: 0 });
+    const db = player();
+    await lockApi(db, ['B', 'A', 'A']);
+    await assertSucceeds(scoreDay(db, 'noor', today(), KEY)); // 40 SP
+    await assertFails(goal(db, ['two_right'], 65));
+    await assertSucceeds(goal(db, ['play'], 55));
+  });
+
+  test('a new account cannot start with claimed goals or check-ins', async () => {
+    await assertFails(setDoc(userRef(player()), { checkIns: 30 }));
+    await assertFails(setDoc(userRef(player()), { achievements: [] }));
+  });
+});

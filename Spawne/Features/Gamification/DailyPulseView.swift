@@ -54,22 +54,12 @@ struct DailyDropView: View {
                             questionCard
                         }
 
+                        goalsLink
+
                         StreakReminderCard()
 
                         calendarCard
                         rulesCard
-
-                        NavigationLink {
-                            AchievementsView()
-                        } label: {
-                            Label("View achievements", systemImage: "trophy.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(PT.highlight)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .ptCard(radius: 16)
-                        }
-                        .buttonStyle(.plain)
 
                         if isAdmin {
                             NavigationLink {
@@ -147,6 +137,34 @@ struct DailyDropView: View {
         .sensoryFeedback(.success, trigger: store.latestScoredDay)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var goalsLink: some View {
+        let waiting = store.claimableCount
+
+        return NavigationLink {
+            AchievementsView()
+        } label: {
+            HStack(spacing: 12) {
+                PTIconTile(systemName: "trophy.fill", tint: PT.gold, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Daily goals & achievements")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(PT.text)
+                    Text(waiting > 0 ? "\(waiting) \(waiting == 1 ? "reward" : "rewards") ready to claim"
+                         : "Earn extra Spawne Points")
+                        .font(.system(size: 11, weight: waiting > 0 ? .bold : .regular))
+                        .foregroundColor(waiting > 0 ? PT.gold : PT.textSecondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(PT.textSecondary)
+            }
+            .padding(14)
+            .ptCard(radius: 18, stroke: waiting > 0 ? PT.gold.opacity(0.5) : PT.stroke)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Streak
@@ -821,6 +839,7 @@ struct DailyDropView: View {
                 ruleLine("shield.fill", "A Streak Shield saves your streak if you miss one day. Earn one every 7 streak days, or buy one in Rewards.")
                 ruleLine("pawprint.fill", "Your pet starts as an egg, hatches on day 3 and evolves on days 7, 14, 30 and 60. If you miss a day without a shield, it moves to Past pets.")
                 ruleLine("gift.fill", "Hints, Second Chances and Double Points come from Rewards. Each one works once.")
+                ruleLine("trophy.fill", "Daily goals and achievements pay extra SP. Daily goals start again at midnight.")
                 ruleLine("globe", "Questions come from Open Trivia DB (opentdb.com, CC BY-SA 4.0).")
                 ruleLine("lock.fill", "Answers are locked and scored by Spawne's server, so every player gets the same fair score.")
             }

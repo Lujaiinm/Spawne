@@ -26,6 +26,7 @@
 // - Points, streaks, shields and stats change only by exactly the scored amount.
 // - Rewards cost exactly the price below; balances can never go negative.
 // - A theme or pet accessory can only be equipped if it is owned.
+// - Achievements and daily goals pay once, only when their goal is really reached.
 // - A past pet can only be saved for a streak that really ended.
 // - The public pet card must be an exact copy of the player's real streak.
 // ============================================================================
@@ -83,7 +84,8 @@ function spawnePublicProfile(uid) {
 function spawneProtectedKeys() {
   return ['points', 'streakCount', 'bestStreakCount', 'lastDropDay', 'streakShields',
           'dropsPlayed', 'perfectDrops', 'totalCorrect', 'claimedRewards',
-          'equippedCosmetics', 'powerUps', 'petItems', 'petOutfit', 'lastStreakDate', 'dailyDropLastPlayedDate',
+          'equippedCosmetics', 'powerUps', 'petItems', 'petOutfit',
+          'achievements', 'dailyGoals', 'checkIns', 'lastStreakDate', 'dailyDropLastPlayedDate',
           'dailyDropSelectedAnswer', 'dailyDropWasCorrect'];
 }
 
@@ -111,6 +113,35 @@ function spawnePetPrices() {
     'neck_medal': 1800,
     'head_crown': 3000
   };
+}
+
+// Achievements: [saved field, goal, points]. Matches AchievementCatalog in the app.
+function spawneAchievements() {
+  return {
+    'first_pulse': ['bestStreakCount', 1, 50],
+    'it_hatched': ['bestStreakCount', 3, 75],
+    'on_a_roll': ['bestStreakCount', 7, 150],
+    'twelve_day_legend': ['bestStreakCount', 12, 200],
+    'monthly_champion': ['bestStreakCount', 30, 500],
+    'living_legend': ['bestStreakCount', 60, 1000],
+    'regular': ['dropsPlayed', 10, 100],
+    'dedicated': ['dropsPlayed', 50, 400],
+    'perfect_drop': ['perfectDrops', 1, 75],
+    'flawless_ten': ['perfectDrops', 10, 300],
+    'sharp_shooter': ['totalCorrect', 30, 150],
+    'quiz_master': ['totalCorrect', 100, 400],
+    'familiar_face': ['checkIns', 7, 75],
+    'part_of_the_family': ['checkIns', 30, 250],
+    'dressed_up': ['petItems', 1, 50],
+    'full_look': ['petOutfit', 3, 150],
+    'full_wardrobe': ['petItems', 9, 750],
+    'theme_collector': ['claimedRewards', 3, 300]
+  };
+}
+
+// Daily goals and their points. Matches DailyGoal in the app.
+function spawneDailyGoals() {
+  return { 'login': 10, 'play': 15, 'two_right': 25, 'all_done': 30 };
 }
 
 // How many of one power-up a player holds.
@@ -586,6 +617,54 @@ match /users/{uid} {
       && validStamp();
   }
 
+  // Achievement: append exactly one that is really reached and add exactly its points.
+  function achievementProgress(stat) {
+    return stat == 'claimedRewards'
+      ? resource.data.get(stat, []).toSet().difference(['neon_fade'].toSet()).size()
+      : stat in ['petItems', 'petOutfit'] ? resource.data.get(stat, []).size()
+      : resource.data.get(stat, 0);
+  }
+  function validAchievementClaim() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let claimed = before.get('achievements', []);
+    let id = after.achievements[after.achievements.size() - 1];
+    let all = spawneAchievements();
+    return changedKeys().hasOnly(['points', 'achievements', 'updatedAt'])
+      && id in all
+      && !(id in claimed)
+      && after.achievements == claimed.concat([id])
+      && achievementProgress(all[id][0]) >= all[id][1]
+      && after.points == before.get('points', 0) + all[id][2]
+      && validStamp();
+  }
+
+  // Daily goal: one at a time, for the server's own day, and only when it is reached.
+  function goalReached(id, done) {
+    return id == 'login' ? true
+      : id == 'play' ? resource.data.get('lastDropDay', -100) == spawneToday()
+      : id == 'two_right' ? get(spawneDropPath(uid, spawneToday())).data.get('correctCount', 0) >= 2
+      : done.hasAll(['login', 'play', 'two_right']);
+  }
+  function validDailyGoal() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let saved = before.get('dailyGoals', {});
+    let done = saved.get('day', 0) == spawneToday() ? saved.done : [];
+    let id = after.dailyGoals.done[after.dailyGoals.done.size() - 1];
+    let rewards = spawneDailyGoals();
+    return changedKeys().hasOnly(['points', 'dailyGoals', 'checkIns', 'updatedAt'])
+      && after.dailyGoals.keys().hasOnly(['day', 'done'])
+      && after.dailyGoals.day == spawneToday()
+      && id in rewards
+      && !(id in done)
+      && after.dailyGoals.done == done.concat([id])
+      && goalReached(id, done)
+      && after.get('checkIns', 0) == before.get('checkIns', 0) + (id == 'login' ? 1 : 0)
+      && after.points == before.get('points', 0) + rewards[id]
+      && validStamp();
+  }
+
   // Other features (profile, status, Guardian...) can still write their own fields.
   allow create: if isOwner()
     && !request.resource.data.keys().hasAny(spawneProtectedKeys());
@@ -598,6 +677,8 @@ match /users/{uid} {
       : 'equippedCosmetics' in changed ? validEquip()
       : 'petItems' in changed ? validPetPurchase()
       : 'petOutfit' in changed ? validPetOutfit()
+      : 'achievements' in changed ? validAchievementClaim()
+      : 'dailyGoals' in changed ? validDailyGoal()
       : 'totalCorrect' in changed ? validRetryReward()
       : 'powerUps' in changed ? ('points' in changed ? validPowerUpPurchase() : validPowerUpUse())
       : false;
