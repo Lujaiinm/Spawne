@@ -32,6 +32,7 @@ struct PlayHubView: View {
     @State private var lobbyError: String?
     @State private var mutedRoomID: String?
     @ObservedObject private var dropStore = DropStore.shared
+    @ObservedObject private var reminders = StreakReminderService.shared
     @State private var showingLobbies = false
     @State private var showingCreateLobby = false
     @State private var search = ""
@@ -103,6 +104,9 @@ struct PlayHubView: View {
             Text(room.members.count == 1 ? "You’re the last player. Leaving closes the lobby." : "You’ll lose access to this party’s chat.")
         }
         .onChange(of: showingLobbies) { _, _ in watchMajlis() }
+        .onChange(of: reminders.openCount, initial: true) { _, _ in
+            if friend == nil, reminders.takeOpenRequest() { activeDestination = .dailyDrop }
+        }
         .onAppear { startListening() }
         .onDisappear { stopListening() }
     }

@@ -54,6 +54,15 @@ struct ProfileView: View {
                         VStack(alignment: .leading, spacing: 28) {
                             playerCard
 
+                            PetProfileCard(
+                                streak: dropStore.streakCount,
+                                best: dropStore.bestStreakCount,
+                                state: dropStore.streakState,
+                                outfit: dropStore.petOutfit
+                            )
+
+                            PastPetsSection(pets: dropStore.rememberedPets)
+
                             if let profileError {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(profileError)

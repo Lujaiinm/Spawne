@@ -13,6 +13,7 @@ struct SpawneApp: App {
 
     init() {
         FirebaseApp.configure()
+        StreakReminderService.shared.activate()
     }
 
     var body: some Scene {

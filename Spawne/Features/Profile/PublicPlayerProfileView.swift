@@ -60,6 +60,8 @@ struct PublicPlayerProfileView: View {
                         .padding(18)
                         .ptCard()
 
+                        PublicPetSection(playerID: player.id)
+
                         if let wishlistPreview {
                             NavigationLink {
                                 PublicWishlistView(player: player)

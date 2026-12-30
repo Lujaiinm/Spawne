@@ -1,6 +1,6 @@
 // ============================================================================
 // Spawne - Feature 7 (Daily Drop & Streaks) and Feature 8 (Rewards)
-// Server-side checks, Sprint 4 (Noor Al Tooq, 202402786)
+// Server-side checks (Noor Al Tooq, 202402786)
 //
 // HOW TO INSTALL (Firebase console > Firestore Database > Rules):
 // 1. Paste everything between the CUT lines inside the existing
@@ -13,15 +13,22 @@
 //    would let the app skip every check below.
 // 3. If the rules contain `match /users/{uid}/{document=**}` with a write
 //    rule, limit it so it does not cover the dailyDrops subcollection.
-// 4. Publish, then create the 14 answer-key documents (see the seeding guide).
+// 4. Publish. The 14 built-in answer-key documents stay as they are; the API
+//    questions are added from the app by an admin (Daily Drop > Question bank).
 //
 // What the server enforces:
 // - The day comes from the server clock (midnight Bahrain time), not the phone.
 // - One Daily Drop per player per day; answers can never be changed afterwards.
-// - The answer key cannot be read until the player's own answers are locked.
+// - A player can only learn whether their OWN locked answer was right. The full key
+//   opens when they finish the day, so it cannot help a Second Chance.
+// - Tomorrow's questions, and every answer key, stay hidden from players.
+// - Power-ups are paid for with one item each, in the same commit as their effect.
 // - Points, streaks, shields and stats change only by exactly the scored amount.
 // - Rewards cost exactly the price below; balances can never go negative.
-// - A theme can only be equipped if it is owned.
+// - A theme or pet accessory can only be equipped if it is owned.
+// - Achievements and daily goals pay once, only when their goal is really reached.
+// - A past pet can only be saved for a streak that really ended.
+// - The public pet card must be an exact copy of the player's real streak.
 // ============================================================================
 
 // ---------------------------------- CUT ------------------------------------
@@ -48,15 +55,37 @@ function spawneDropPath(uid, day) {
   return /databases/$(database)/documents/users/$(uid)/dailyDrops/$(string(day));
 }
 
-function spawneKeyPath(day) {
-  return /databases/$(database)/documents/dailyDropKeys/$(string(spawneSlot(day)));
+// Questions imported from the API for one day (no answers inside).
+function spawneSetPath(day) {
+  return /databases/$(database)/documents/dailyDropSets/$(string(day));
+}
+
+// API days have their own key; the built-in bank uses the 14 rotating slots.
+function spawneKeyId(drop) {
+  return drop.get('source', 'bank') == 'api' ? string(drop.day) : string(spawneSlot(drop.day));
+}
+
+function spawneKeyPath(drop) {
+  return /databases/$(database)/documents/dailyDropKeys/$(spawneKeyId(drop));
+}
+
+function spawneAdmin() {
+  return spawneSignedIn() && request.auth.token.get('admin', false) == true;
+}
+
+// Same visibility as the rest of the public player card.
+function spawnePublicProfile(uid) {
+  return spawneSignedIn()
+    && exists(/databases/$(database)/documents/spawnePlayersPublic/$(uid))
+    && get(spawneUserPath(uid)).data.get('isPrivate', false) != true;
 }
 
 // Fields on users/{uid} that only the checks below may change.
 function spawneProtectedKeys() {
   return ['points', 'streakCount', 'bestStreakCount', 'lastDropDay', 'streakShields',
           'dropsPlayed', 'perfectDrops', 'totalCorrect', 'claimedRewards',
-          'equippedCosmetics', 'lastStreakDate', 'dailyDropLastPlayedDate',
+          'equippedCosmetics', 'powerUps', 'petItems', 'petOutfit',
+          'achievements', 'dailyGoals', 'checkIns', 'lastStreakDate', 'dailyDropLastPlayedDate',
           'dailyDropSelectedAnswer', 'dailyDropWasCorrect'];
 }
 
@@ -69,6 +98,62 @@ function spawneRewardPrices() {
     'aqua_pulse': 3200,
     'rose_surge': 4500
   };
+}
+
+// Pet accessories. The part before "_" is the slot the item is worn in.
+function spawnePetPrices() {
+  return {
+    'neck_bowtie': 250,
+    'head_party': 350,
+    'face_glasses': 450,
+    'neck_scarf': 600,
+    'head_headset': 900,
+    'face_shades': 1100,
+    'head_ghutra': 1500,
+    'neck_medal': 1800,
+    'head_crown': 3000
+  };
+}
+
+// Achievements: [saved field, goal, points]. Matches AchievementCatalog in the app.
+function spawneAchievements() {
+  return {
+    'first_pulse': ['bestStreakCount', 1, 50],
+    'it_hatched': ['bestStreakCount', 3, 75],
+    'on_a_roll': ['bestStreakCount', 7, 150],
+    'twelve_day_legend': ['bestStreakCount', 12, 200],
+    'monthly_champion': ['bestStreakCount', 30, 500],
+    'living_legend': ['bestStreakCount', 60, 1000],
+    'regular': ['dropsPlayed', 10, 100],
+    'dedicated': ['dropsPlayed', 50, 400],
+    'perfect_drop': ['perfectDrops', 1, 75],
+    'flawless_ten': ['perfectDrops', 10, 300],
+    'sharp_shooter': ['totalCorrect', 30, 150],
+    'quiz_master': ['totalCorrect', 100, 400],
+    'familiar_face': ['checkIns', 7, 75],
+    'part_of_the_family': ['checkIns', 30, 250],
+    'dressed_up': ['petItems', 1, 50],
+    'full_look': ['petOutfit', 3, 150],
+    'full_wardrobe': ['petItems', 9, 750],
+    'theme_collector': ['claimedRewards', 3, 300]
+  };
+}
+
+// Daily goals and their points. Matches DailyGoal in the app.
+function spawneDailyGoals() {
+  return { 'login': 10, 'play': 15, 'two_right': 25, 'all_done': 30 };
+}
+
+// How many of one power-up a player holds.
+function spawneHeld(user, kind) {
+  return user.get('powerUps', {}).get(kind, 0);
+}
+
+// True when this same commit takes exactly one power-up from the player.
+function spawnePaidWith(uid, kind) {
+  return spawneHeld(get(spawneUserPath(uid)).data, kind) > 0
+    && spawneHeld(getAfter(spawneUserPath(uid)).data, kind)
+       == spawneHeld(get(spawneUserPath(uid)).data, kind) - 1;
 }
 
 // 40 SP per correct answer, +30 for a perfect 3/3.
@@ -99,15 +184,74 @@ function spawneValidLetters(answers) {
     && answers[2] in ['A', 'B', 'C', 'D'];
 }
 
-// ---- Answer keys: readable only after your own answers are locked ----
-match /dailyDropKeys/{slot} {
-  function lockedFor(day) {
-    return slot == string(spawneSlot(day))
-      && exists(spawneDropPath(request.auth.uid, day));
+// ---- Questions imported from the API: an admin adds them, players see today's ----
+match /dailyDropSets/{dayId} {
+  function validQuestion(q) {
+    return q.keys().hasAll(['category', 'prompt', 'options'])
+      && q.keys().hasOnly(['category', 'prompt', 'options'])
+      && q.category is string && q.category.size() <= 40
+      && q.prompt is string && q.prompt.size() > 0 && q.prompt.size() <= 300
+      && q.options is list && q.options.size() == 4 && q.options.toSet().size() == 4;
   }
-  allow get: if spawneSignedIn()
-    && (lockedFor(spawneToday()) || lockedFor(spawneToday() - 1));
-  allow list, create, update, delete: if false;
+  function validSet() {
+    let d = request.resource.data;
+    return d.keys().hasAll(['day', 'source', 'questions', 'createdAt'])
+      && d.keys().hasOnly(['day', 'source', 'questions', 'createdAt'])
+      && d.day is int && dayId == string(d.day) && d.day >= spawneToday()
+      && d.source is string && d.source.size() <= 60
+      && d.questions is list && d.questions.size() == 3
+      && validQuestion(d.questions[0]) && validQuestion(d.questions[1]) && validQuestion(d.questions[2])
+      && d.createdAt == request.time;
+  }
+  allow get: if spawneAdmin() || (spawneSignedIn() && int(dayId) <= spawneToday());
+  allow list: if spawneAdmin();
+  // Create-only: a published day can never be swapped after people have played it.
+  allow create: if spawneAdmin() && validSet();
+  allow update, delete: if false;
+}
+
+// ---- Answer keys: open only after the player has finished that day ----
+match /dailyDropKeys/{keyId} {
+  function finished(day) {
+    let drop = get(spawneDropPath(request.auth.uid, day)).data;
+    return spawneKeyId(drop) == keyId
+      && (!('source' in drop) || drop.get('revealed', false) == true);
+  }
+  allow get: if spawneSignedIn() && (finished(spawneToday()) || finished(spawneToday() - 1));
+  allow create: if spawneAdmin()
+    && int(keyId) >= spawneToday()
+    && request.resource.data.keys().hasOnly(['answers'])
+    && spawneValidLetters(request.resource.data.answers);
+  allow list, update, delete: if false;
+
+  // Two wrong options for one question. Opens only for a question the player used a Hint on.
+  match /hints/{question} {
+    allow get: if spawneSignedIn()
+      && keyId == string(spawneToday())
+      && int(question) in get(/databases/$(database)/documents/users/$(request.auth.uid)/dropHints/$(keyId)).data.questions;
+    allow create: if spawneAdmin()
+      && int(keyId) >= spawneToday()
+      && question in ['0', '1', '2']
+      && request.resource.data.keys().hasOnly(['remove'])
+      && request.resource.data.remove is list
+      && request.resource.data.remove.toSet().size() == 2
+      && request.resource.data.remove.hasOnly(['A', 'B', 'C', 'D']);
+    allow list, update, delete: if false;
+  }
+}
+
+// ---- "Was my answer right?" ----
+// No document is stored here. Reading one is allowed only if the player's own locked
+// answer to that question is correct, so the server says yes or no and nothing else.
+match /dailyDropChecks/{dayId}/questions/{question} {
+  function isRight(q) {
+    let drop = get(spawneDropPath(request.auth.uid, int(dayId))).data;
+    let key = get(spawneKeyPath(drop)).data.answers;
+    return drop.answers[q] == key[q]
+      || (drop.get('retryQuestion', -1) == q && drop.get('retryAnswer', '') == key[q]);
+  }
+  allow get: if spawneSignedIn() && question in ['0', '1', '2'] && isRight(int(question));
+  allow list, write: if false;
 }
 
 // ---- One document per player per day ----
@@ -120,13 +264,17 @@ match /users/{uid}/dailyDrops/{dayId} {
   function validLock() {
     let d = request.resource.data;
     return d.keys().hasAll(['day', 'answers', 'createdAt', 'scored'])
-      && d.keys().hasOnly(['day', 'answers', 'createdAt', 'scored'])
+      && d.keys().hasOnly(['day', 'answers', 'createdAt', 'scored', 'source', 'doublePoints'])
       && d.day is int
       && d.day == spawneToday()
       && dayId == string(d.day)
       && spawneValidLetters(d.answers)
       && d.createdAt == request.time
-      && d.scored == false;
+      && d.scored == false
+      // The answers must be for the questions that are really live today.
+      && d.get('source', 'bank') == (exists(spawneSetPath(d.day)) ? 'api' : 'bank')
+      && (d.get('doublePoints', false) == false
+        || (d.doublePoints == true && spawnePaidWith(uid, 'doublePoints')));
   }
 
   // Firestore allows at most 10 variables per function, so the scoring
@@ -153,12 +301,18 @@ match /users/{uid}/dailyDrops/{dayId} {
                              user.get('streakShields', 0), day);
   }
 
+  // Double Points doubles the final score of the day.
+  function validPoints(score, count, multiplier, drop) {
+    return score * 100
+      == spawneBaseScore(count) * multiplier * (drop.get('doublePoints', false) == true ? 2 : 1);
+  }
+
   // Step 2: score it once, in the same transaction as the user update.
   function validScore() {
     let before = resource.data;
     let d = request.resource.data;
     let user = get(spawneUserPath(uid)).data;
-    let key = get(spawneKeyPath(before.day)).data.answers;
+    let key = get(spawneKeyPath(before)).data.answers;
     let count = correctCount(before.answers, key);
     let streak = streakFor(user, before.day);
     let multiplier = spawneMultiplier(streak);
@@ -172,15 +326,128 @@ match /users/{uid}/dailyDrops/{dayId} {
       && d.streak == streak
       && d.shieldUsed == shieldUsedFor(user, before.day)
       && d.multiplier == multiplier
-      && d.score * 100 == spawneBaseScore(count) * multiplier
+      && validPoints(d.score, count, multiplier, before)
       && d.scoredAt == request.time
       && getAfter(spawneUserPath(uid)).data.lastDropDay == before.day;
   }
 
+  // Step 3, optional: "Show answers" ends the day and opens the key.
+  function validReveal() {
+    return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revealed'])
+      && request.resource.data.revealed == true
+      && resource.data.scored == true
+      && !('retryQuestion' in resource.data);
+  }
+
+  // Step 3, optional: a Second Chance locks a new answer to one wrong question.
+  function validRetry() {
+    let before = resource.data;
+    let d = request.resource.data;
+    return d.diff(before).affectedKeys().hasOnly(['retryQuestion', 'retryAnswer'])
+      && before.scored == true
+      && 'source' in before
+      && !('retryQuestion' in before)
+      && before.get('revealed', false) == false
+      && before.day == spawneToday()
+      && d.retryQuestion in [0, 1, 2]
+      && before.correct[d.retryQuestion] == false
+      && d.retryAnswer in ['A', 'B', 'C', 'D']
+      && d.retryAnswer != before.answers[d.retryQuestion]
+      && spawnePaidWith(uid, 'secondChance');
+  }
+
+  // Step 4: score the Second Chance once. A wrong retry changes nothing but ends the day.
+  function validRetryScore() {
+    let before = resource.data;
+    let d = request.resource.data;
+    let q = before.retryQuestion;
+    let hit = before.retryAnswer == get(spawneKeyPath(before)).data.answers[q];
+    return d.diff(before).affectedKeys().hasOnly(['revealed', 'retryCorrect', 'correct', 'correctCount', 'score'])
+      && before.get('revealed', false) == false
+      && d.revealed == true
+      && d.retryCorrect == hit
+      && d.correct == [before.correct[0] || (hit && q == 0),
+                       before.correct[1] || (hit && q == 1),
+                       before.correct[2] || (hit && q == 2)]
+      && d.correctCount == before.correctCount + (hit ? 1 : 0)
+      && validPoints(d.score, d.correctCount, before.multiplier, before)
+      && getAfter(spawneUserPath(uid)).data.points
+         == get(spawneUserPath(uid)).data.points + d.score - before.score;
+  }
+
   allow get, list: if isOwner();
   allow create: if isOwner() && validLock();
-  allow update: if isOwner() && validScore();
+  // Firestore stops after 1000 expressions, so only the check for the current step runs.
+  function validStep() {
+    return resource.data.scored == false ? validScore()
+      : 'retryQuestion' in resource.data ? validRetryScore()
+      : 'retryQuestion' in request.resource.data ? validRetry()
+      : validReveal();
+  }
+  allow update: if isOwner() && validStep();
   allow delete: if false;
+}
+
+// ---- Which of today's questions the player used a Hint on ----
+match /users/{uid}/dropHints/{dayId} {
+  function isOwner() {
+    return spawneSignedIn() && request.auth.uid == uid;
+  }
+  function validHint(used) {
+    let d = request.resource.data;
+    let added = d.questions[d.questions.size() - 1];
+    return d.keys().hasOnly(['day', 'questions'])
+      && d.day == spawneToday() && dayId == string(d.day)
+      && exists(spawneSetPath(d.day))
+      && !exists(spawneDropPath(uid, d.day))
+      && added in [0, 1, 2]
+      && !(added in used)
+      && d.questions == used.concat([added])
+      && spawnePaidWith(uid, 'hint');
+  }
+  allow get: if isOwner();
+  allow create: if isOwner() && validHint([]);
+  allow update: if isOwner() && validHint(resource.data.questions);
+  allow list, delete: if false;
+}
+
+// ---- Past pets: saved in the same commit that starts a new streak ----
+match /users/{uid}/pastPets/{petId} {
+  function validPastPet() {
+    let d = request.resource.data;
+    let before = get(spawneUserPath(uid)).data;
+    let after = getAfter(spawneUserPath(uid)).data;
+    return d.keys().hasAll(['endedDay', 'days', 'outfit', 'savedAt'])
+      && d.keys().hasOnly(['endedDay', 'days', 'outfit', 'savedAt'])
+      && petId == string(d.endedDay)
+      && d.endedDay == before.lastDropDay
+      && d.days == before.streakCount
+      && d.days >= 3
+      && d.outfit == before.get('petOutfit', {})
+      && d.savedAt == request.time
+      && after.lastDropDay > before.lastDropDay
+      && after.streakCount == 1;
+  }
+  allow get, list: if (spawneSignedIn() && request.auth.uid == uid) || spawnePublicProfile(uid);
+  allow create: if spawneSignedIn() && request.auth.uid == uid && validPastPet();
+  allow update, delete: if false;
+}
+
+// ---- The pet other players see. It must match the owner's real streak. ----
+match /playerPets/{uid} {
+  function matchesOwner() {
+    let d = request.resource.data;
+    let own = getAfter(spawneUserPath(uid)).data;
+    return d.keys().hasOnly(['streakCount', 'bestStreakCount', 'lastDropDay', 'streakShields', 'petOutfit'])
+      && d.streakCount == own.get('streakCount', 0)
+      && d.bestStreakCount == own.get('bestStreakCount', 0)
+      && d.lastDropDay == own.get('lastDropDay', -100)
+      && d.streakShields == own.get('streakShields', 0)
+      && d.petOutfit == own.get('petOutfit', {});
+  }
+  allow get: if (spawneSignedIn() && request.auth.uid == uid) || spawnePublicProfile(uid);
+  allow create, update: if spawneSignedIn() && request.auth.uid == uid && matchesOwner();
+  allow list, delete: if false;
 }
 
 // ---- The player document ----
@@ -269,15 +536,155 @@ match /users/{uid} {
       && validStamp();
   }
 
+  // Power-ups: buy one at its exact price (at most 5 of each), or use one up.
+  function powerUpChange(kind) {
+    return spawneHeld(request.resource.data, kind) - spawneHeld(resource.data, kind);
+  }
+  function changesOnePowerUp(amount) {
+    let next = request.resource.data.powerUps;
+    return next.keys().hasOnly(['hint', 'secondChance', 'doublePoints'])
+      && next.diff(resource.data.get('powerUps', {})).affectedKeys().size() == 1
+      && powerUpChange('hint') + powerUpChange('secondChance') + powerUpChange('doublePoints') == amount;
+  }
+  function validPowerUpPurchase() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let cost = powerUpChange('hint') * 50 + powerUpChange('secondChance') * 100
+      + powerUpChange('doublePoints') * 200;
+    return changedKeys().hasOnly(['points', 'powerUps', 'updatedAt'])
+      && changesOnePowerUp(1)
+      && spawneHeld(after, 'hint') <= 5
+      && spawneHeld(after, 'secondChance') <= 5
+      && spawneHeld(after, 'doublePoints') <= 5
+      && before.get('points', 0) >= cost
+      && after.points == before.get('points', 0) - cost
+      && validStamp();
+  }
+  // Using one up gives nothing by itself: the hint, retry or lock written in the same
+  // commit checks that it was paid for (see spawnePaidWith).
+  function validPowerUpUse() {
+    let after = request.resource.data;
+    return changedKeys().hasOnly(['powerUps', 'updatedAt'])
+      && changesOnePowerUp(-1)
+      && spawneHeld(after, 'hint') >= 0
+      && spawneHeld(after, 'secondChance') >= 0
+      && spawneHeld(after, 'doublePoints') >= 0
+      && validStamp();
+  }
+
+  // A correct Second Chance: exactly the extra points of that day's document.
+  function validRetryReward() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let dropBefore = get(spawneDropPath(uid, before.lastDropDay)).data;
+    let drop = getAfter(spawneDropPath(uid, before.lastDropDay)).data;
+    return changedKeys().hasOnly(['points', 'perfectDrops', 'totalCorrect', 'updatedAt'])
+      && dropBefore.get('revealed', false) == false
+      && drop.revealed == true
+      && drop.retryCorrect == true
+      && after.points == before.points + drop.score - dropBefore.score
+      && after.perfectDrops == before.get('perfectDrops', 0) + (drop.correctCount == 3 ? 1 : 0)
+      && after.totalCorrect == before.get('totalCorrect', 0) + 1
+      && validStamp();
+  }
+
+  // Pet accessory: append exactly one new item and pay exactly its price.
+  function validPetPurchase() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let owned = before.get('petItems', []);
+    let id = after.petItems[after.petItems.size() - 1];
+    let prices = spawnePetPrices();
+    return changedKeys().hasOnly(['points', 'petItems', 'updatedAt'])
+      && id in prices
+      && !(id in owned)
+      && after.petItems == owned.concat([id])
+      && before.get('points', 0) >= prices[id]
+      && after.points == before.get('points', 0) - prices[id]
+      && validStamp();
+  }
+
+  // Outfit: owned items only, each in its own slot.
+  function validPetSlot(outfit, slot) {
+    return !(slot in outfit)
+      || (outfit[slot] in resource.data.get('petItems', []) && outfit[slot].matches(slot + '_.*'));
+  }
+  function validPetOutfit() {
+    let outfit = request.resource.data.petOutfit;
+    return changedKeys().hasOnly(['petOutfit', 'updatedAt'])
+      && outfit.keys().hasOnly(['head', 'face', 'neck'])
+      && validPetSlot(outfit, 'head') && validPetSlot(outfit, 'face') && validPetSlot(outfit, 'neck')
+      && validStamp();
+  }
+
+  // Achievement: append exactly one that is really reached and add exactly its points.
+  function achievementProgress(stat) {
+    return stat == 'claimedRewards'
+      ? resource.data.get(stat, []).toSet().difference(['neon_fade'].toSet()).size()
+      : stat in ['petItems', 'petOutfit'] ? resource.data.get(stat, []).size()
+      : resource.data.get(stat, 0);
+  }
+  function validAchievementClaim() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let claimed = before.get('achievements', []);
+    let id = after.achievements[after.achievements.size() - 1];
+    let all = spawneAchievements();
+    return changedKeys().hasOnly(['points', 'achievements', 'updatedAt'])
+      && id in all
+      && !(id in claimed)
+      && after.achievements == claimed.concat([id])
+      && achievementProgress(all[id][0]) >= all[id][1]
+      && after.points == before.get('points', 0) + all[id][2]
+      && validStamp();
+  }
+
+  // Daily goal: one at a time, for the server's own day, and only when it is reached.
+  function goalReached(id, done) {
+    return id == 'login' ? true
+      : id == 'play' ? resource.data.get('lastDropDay', -100) == spawneToday()
+      : id == 'two_right' ? get(spawneDropPath(uid, spawneToday())).data.get('correctCount', 0) >= 2
+      : done.hasAll(['login', 'play', 'two_right']);
+  }
+  function validDailyGoal() {
+    let before = resource.data;
+    let after = request.resource.data;
+    let saved = before.get('dailyGoals', {});
+    let done = saved.get('day', 0) == spawneToday() ? saved.done : [];
+    let id = after.dailyGoals.done[after.dailyGoals.done.size() - 1];
+    let rewards = spawneDailyGoals();
+    return changedKeys().hasOnly(['points', 'dailyGoals', 'checkIns', 'updatedAt'])
+      && after.dailyGoals.keys().hasOnly(['day', 'done'])
+      && after.dailyGoals.day == spawneToday()
+      && id in rewards
+      && !(id in done)
+      && after.dailyGoals.done == done.concat([id])
+      && goalReached(id, done)
+      && after.get('checkIns', 0) == before.get('checkIns', 0) + (id == 'login' ? 1 : 0)
+      && after.points == before.get('points', 0) + rewards[id]
+      && validStamp();
+  }
+
   // Other features (profile, status, Guardian...) can still write their own fields.
   allow create: if isOwner()
     && !request.resource.data.keys().hasAny(spawneProtectedKeys());
+  // Firestore stops after 1000 expressions, so the changed field picks the one check to run.
+  // Each check then confirms that nothing else was changed with it.
+  function validProtectedChange(changed) {
+    return 'lastDropDay' in changed ? validDropScore()
+      : 'claimedRewards' in changed ? validThemePurchase()
+      : 'streakShields' in changed ? validShieldPurchase()
+      : 'equippedCosmetics' in changed ? validEquip()
+      : 'petItems' in changed ? validPetPurchase()
+      : 'petOutfit' in changed ? validPetOutfit()
+      : 'achievements' in changed ? validAchievementClaim()
+      : 'dailyGoals' in changed ? validDailyGoal()
+      : 'totalCorrect' in changed ? validRetryReward()
+      : 'powerUps' in changed ? ('points' in changed ? validPowerUpPurchase() : validPowerUpUse())
+      : false;
+  }
   allow update: if isOwner()
-    && (!changedKeys().hasAny(spawneProtectedKeys())
-        || validDropScore()
-        || validThemePurchase()
-        || validShieldPurchase()
-        || validEquip());
+    && (!changedKeys().hasAny(spawneProtectedKeys()) || validProtectedChange(changedKeys()));
   allow delete: if false;
 }
 
