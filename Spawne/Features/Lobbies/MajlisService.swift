@@ -13,6 +13,18 @@ struct MajlisMember: Codable {
     var name: String
     var isMuted: Bool
     var handRaised: Bool
+
+    private nonisolated enum CodingKeys: String, CodingKey { case name, isMuted, handRaised }
+}
+
+extension MajlisMember {
+    /// Older builds could save a member without a name. Fill the gap so the room still loads.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? "Player"
+        isMuted = try values.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        handRaised = try values.decodeIfPresent(Bool.self, forKey: .handRaised) ?? false
+    }
 }
 
 struct MajlisRoom: Codable, Identifiable {
@@ -202,9 +214,20 @@ extension MajlisService {
         }
 
         let room = db.collection("lobbies").document(destination.rawValue)
-        let field = FieldPath(["members", uid, control.rawValue])
 
-        try await room.updateData([field: enabled])
+        // Same check as the party lobbies: a tap after leaving must not add back a nameless member.
+        _ = try await db.runTransaction { transaction, errorPointer in
+            do {
+                let members = try transaction.getDocument(room).data()?["members"] as? [String: Any]
+                if members?[uid] != nil {
+                    let field = FieldPath(["members", uid, control.rawValue])
+                    transaction.updateData([field: enabled], forDocument: room)
+                }
+            } catch {
+                errorPointer?.pointee = error as NSError
+            }
+            return nil
+        }
     }
 }
 
@@ -222,14 +245,8 @@ extension MajlisService {
 
                 guard let snapshot else { return }
 
-                do {
-                    let rooms = try snapshot.documents.map { document in
-                        try document.data(as: MajlisRoom.self)
-                    }
-                    onChange(.success(rooms))
-                } catch {
-                    onChange(.failure(error))
-                }
+                // Skip a room that cannot be read instead of hiding every other room.
+                onChange(.success(snapshot.documents.compactMap { try? $0.data(as: MajlisRoom.self) }))
             }
     }
 }

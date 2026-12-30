@@ -14,6 +14,7 @@ struct PlayHubView: View {
     @State private var featuredTournament: TournamentModel?
 
     private let service = LobbyService()
+    private let sync = PlayerSync.shared
     private enum BrowserTab: String, CaseIterable { case all = "All", gaming = "Gaming", majlis = "Majlis" }
     @State private var browserTab: BrowserTab = .all
     @State private var communityRooms: [MajlisRoom] = []
@@ -30,11 +31,17 @@ struct PlayHubView: View {
     @State private var busy = false
     @State private var loading = true
     @State private var lobbyError: String?
+    /// True if the lobby list failed to load. A failed Join only sets lobbyError.
+    @State private var listFailed = false
     @State private var mutedRoomID: String?
     @ObservedObject private var dropStore = DropStore.shared
     @ObservedObject private var reminders = StreakReminderService.shared
     @State private var showingLobbies = false
+    @State private var openedFromHub = false
+    @State private var majlisFromHub: MajlisDestination?
     @State private var showingCreateLobby = false
+    @State private var showingPreferences = false
+    @State private var showingSetup = false
     @State private var search = ""
     @State private var category = "All"
     @State private var selectedLobbyID: String?
@@ -86,7 +93,41 @@ struct PlayHubView: View {
                         TournamentView(initialTournamentID: featuredTournament?.id)
                     }
                 }
+                .navigationDestination(item: $majlisFromHub) { MajlisLobbyView(initialRoom: $0) }
             }
+        }
+        .sheet(isPresented: $showingCreateLobby, onDismiss: {
+            if !listFailed { lobbyError = nil }
+        }) { createLobbyForm }
+        .sheet(isPresented: $showingPreferences) {
+            NavigationStack {
+                EditPreferencesView(preferences: sync.preferences)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingPreferences = false }
+                        }
+                    }
+            }
+        }
+        .fullScreenCover(isPresented: $showingSetup) {
+            if let id = Auth.auth().currentUser?.uid {
+                WelcomeSetupView(userID: id) {
+                    sync.setupFinished()
+                    showingSetup = false
+                }
+            }
+        }
+        // Only opens setup. A profile reload must not close it while the player is typing.
+        .task(id: shouldOpenSetup) {
+            guard shouldOpenSetup else { return }
+            // Gives an alert that was just closed time to go away first.
+            try? await Task.sleep(for: .seconds(0.5))
+            if !Task.isCancelled { showingSetup = true }
+        }
+        .onChange(of: showingLobbies) { _, isShowing in
+            guard !isShowing else { return }
+            openedFromHub = false
+            selectedLobbyID = nil
         }
         .confirmationDialog("Leave \(leaving?.name ?? "this lobby")?", isPresented: Binding(
             get: { leaving != nil }, set: { if !$0 { leaving = nil } }
@@ -109,6 +150,11 @@ struct PlayHubView: View {
         }
         .onAppear { startListening() }
         .onDisappear { stopListening() }
+    }
+
+    /// Waits for the Daily Drop alert to close, because iOS will not show setup on top of it.
+    private var shouldOpenSetup: Bool {
+        friend == nil && uid != nil && sync.needsSetup && dropStore.issue == nil
     }
 
     private func friendLobby(_ player: FriendPlayer) -> some View {
@@ -158,6 +204,18 @@ struct PlayHubView: View {
     private var hub: some View {
         page {
             hero
+
+            if uid != nil, !loading, !listFailed, sync.isLoaded {
+                RecommendedLobbiesView(
+                    lobbies: lobbies,
+                    joinedLobby: lobbies.first { $0.id == joinedLobbyID },
+                    preferences: sync.preferences,
+                    onOpen: openFromHub,
+                    onCreate: createFromHub,
+                    onEditPreferences: { showingPreferences = true },
+                    onOpenMajlis: { majlisFromHub = $0 }
+                )
+            }
 
             LazyVGrid(columns: columns, spacing: 10) {
                 tile("Game library", libraryDetail, icon: "books.vertical", color: .purple) {
@@ -226,7 +284,7 @@ struct PlayHubView: View {
             page {
                 HStack(spacing: 12) {
                     Button {
-                        if selectedLobbyID != nil {
+                        if selectedLobbyID != nil, !openedFromHub {
                             selectedLobbyID = nil
                         } else {
                             showingLobbies = false
@@ -243,8 +301,8 @@ struct PlayHubView: View {
                             title: selectedLobby?.name ?? "Find a lobby")
                 }
 
-                if let error = lobbyError, browserTab != .majlis {
-                    Text(error).foregroundStyle(.secondary)
+                if listFailed || lobbyError != nil, browserTab != .majlis {
+                    Text(lobbyError ?? "Couldn’t load lobbies.").foregroundStyle(.secondary)
                     Button("Retry") { connectRooms(Auth.auth().currentUser?.uid) }
                 }
                 if let selectedLobby {
@@ -253,8 +311,25 @@ struct PlayHubView: View {
                     lobbyList
                 }
             }
-            .sheet(isPresented: $showingCreateLobby) { createLobbyForm }
         }
+    }
+
+    private func openFromHub(_ lobby: PartyLobby) {
+        // Same reset as "Find a lobby". On the Majlis tab this lobby's errors would be hidden.
+        browserTab = .all
+        category = "All"
+        search = ""
+        lobbyError = nil
+        selectedLobbyID = lobby.id
+        openedFromHub = true
+        showingLobbies = true
+    }
+
+    private func createFromHub() {
+        if game.isEmpty { game = sync.preferences.games.first ?? "" }
+        if region.isEmpty { region = sync.preferences.region }
+        lobbyError = nil
+        showingCreateLobby = true
     }
 
     /// Shows at a glance whether today's Drop is still waiting.
@@ -368,23 +443,27 @@ struct PlayHubView: View {
             HStack {
                 Text("Gaming").font(.headline)
                 Spacer()
-                Button { showingCreateLobby = true } label: {
+                Button {
+                    lobbyError = nil
+                    showingCreateLobby = true
+                } label: {
                     Label("Create lobby", systemImage: "plus").padding(.horizontal, 12).frame(minHeight: 44)
                         .background(accent.opacity(0.16), in: Capsule())
                 }
                 .accessibilityLabel("Create lobby")
-                .disabled(joinedLobbyID != nil || busy || loading || lobbyError != nil)
+                .disabled(joinedLobbyID != nil || busy || loading || listFailed)
             }
             .font(.subheadline.bold()).tint(accent)
 
             if loading {
                 ProgressView("Loading lobbies")
-            } else if games.isEmpty && lobbyError == nil {
+            } else if games.isEmpty && !listFailed {
                 Text(search.isEmpty && category == "All" ? "No gaming lobbies yet. Create one to start a party." : "No matching gaming lobbies. Try another game or filter.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             ForEach(games) { lobby in
                 Button {
+                    openedFromHub = false
                     selectedLobbyID = lobby.id
                 } label: {
                     line(lobby.name, "\(lobby.game) · \(lobby.category) · \(lobby.region)",
@@ -504,6 +583,7 @@ struct PlayHubView: View {
         busy = false
         loading = id != nil
         lobbyError = nil
+        listFailed = false
         guard id != nil else { return }
         liveRooms = service.listenToLobbies { result in
             Task { @MainActor in
@@ -511,11 +591,14 @@ struct PlayHubView: View {
                 loading = false
                 switch result {
                 case .success(let latest):
+                    listFailed = false
                     rooms = latest
                     if let selectedLobbyID, !latest.contains(where: { $0.id == selectedLobbyID }) {
                         self.selectedLobbyID = nil
                     }
-                case .failure(let error): lobbyError = error.localizedDescription
+                case .failure(let error):
+                    listFailed = true
+                    lobbyError = error.localizedDescription
                 }
             }
         }
@@ -585,7 +668,7 @@ struct PlayHubView: View {
                     perform { try await service.joinLobby(id: id, playerName: playerName) }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(accent).foregroundStyle(.white).controlSize(.large)
+                .tint(accent).foregroundStyle(PT.onAccent).controlSize(.large)
                 .disabled(joinedLobbyID != nil || lobby.members.count >= lobby.capacity)
             }
         }
@@ -683,7 +766,7 @@ struct PlayHubView: View {
                 TextField("Game", text: $game)
                 Picker("Region", selection: $region) {
                     Text("Choose a region").tag("")
-                    ForEach(["Middle East", "Europe", "Asia Pacific", "Africa", "North America", "South America", "Other"], id: \.self) { Text($0) }
+                    ForEach(PlayRegion.all + ["Other"], id: \.self) { Text($0) }
                 }
                 if region == "Other" { TextField("Custom region", text: $customRegion) }
                 Picker("Mode", selection: $newCategory) {
@@ -708,6 +791,7 @@ struct PlayHubView: View {
                         browserTab = .gaming
                         category = "All"
                         search = ""
+                        showingLobbies = true
                         showingCreateLobby = false
                         name = ""
                         game = ""
@@ -886,7 +970,7 @@ private struct PartyChat: View {
                         else { Image(systemName: "paperplane.fill") }
                     }
                     .frame(width: 44, height: 44)
-                    .foregroundStyle(.white).background(PT.accent, in: Circle())
+                    .foregroundStyle(PT.onAccent).background(PT.accent, in: Circle())
                 }
                 .accessibilityLabel("Send message").disabled(!canSend)
             }

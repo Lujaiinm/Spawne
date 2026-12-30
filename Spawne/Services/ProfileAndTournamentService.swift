@@ -192,6 +192,7 @@ final class ProfileAndTournamentService {
         automatic: Bool = false
     ) async throws -> Bool {
         let uid = try await AuthService.shared.signInIfNeeded()
+        let session = ActivityPresenceController.shared.foregroundSession(for: uid)
         let minutes = !automatic && [30, 60, 240].contains(durationMinutes) ? durationMinutes : 0
         let expiresAt = minutes == 0 ? nil : Date().addingTimeInterval(Double(minutes) * 60)
         let owner = db.collection("users").document(uid)
@@ -209,9 +210,17 @@ final class ProfileAndTournamentService {
                 do {
                     let data = try transaction.getDocument(owner).data() ?? [:]
                     let publicCard = try transaction.getDocument(card).data()
+                    let newerSession = (data["statusSessionStartedAt"] as? Timestamp)?.dateValue()
+                    let renewSession = session.map { (newerSession ?? .distantPast) <= $0.startedAt } ?? false
                     var fields = prefs
-                    fields["statusSessionExpiresAt"] = data["statusSessionExpiresAt"] as? Timestamp ?? Timestamp(date: Date())
+                    fields["statusSessionExpiresAt"] = renewSession
+                        ? Timestamp(date: Date().addingTimeInterval(65))
+                        : data["statusSessionExpiresAt"] as? Timestamp ?? Timestamp(date: Date())
                     var ownerFields = fields
+                    if renewSession, let session {
+                        ownerFields["statusSessionID"] = session.id
+                        ownerFields["statusSessionStartedAt"] = Timestamp(date: session.startedAt)
+                    }
                     ownerFields["statusAutomatic"] = automatic
                     ownerFields["statusDurationMinutes"] = minutes
                     ownerFields["statusUpdatedAt"] = FieldValue.serverTimestamp()
@@ -516,6 +525,13 @@ final class ActivityPresenceController {
 
     private var current: Session?
     private var heartbeat: Task<Void, Never>?
+
+    func foregroundSession(for uid: String) -> (id: String, startedAt: Date)? {
+        guard UIApplication.shared.applicationState == .active else { return nil }
+        enterForeground()
+        guard let current, current.uid == uid else { return nil }
+        return (current.id, current.startedAt)
+    }
 
     func enterForeground() {
         guard let uid = Auth.auth().currentUser?.uid else { return }

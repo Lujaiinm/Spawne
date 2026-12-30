@@ -38,6 +38,10 @@ struct AccountSettingsView: View {
 
             Section {
                 NavigationLink("Gamertag") { GamertagSettingsView(onSaved: onGamertagSaved) }
+                NavigationLink("Game preferences") {
+                    EditPreferencesView(preferences: PlayerSync.shared.preferences)
+                }
+                .disabled(!PlayerSync.shared.isLoaded)
             }
 
             Section {

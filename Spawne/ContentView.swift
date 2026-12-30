@@ -8,6 +8,7 @@ struct ContentView: View {
 
     @Environment(\.scenePhase) private var phase
 
+    private let playerSync = PlayerSync.shared
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
     @State private var requestedChatID: String?
@@ -76,6 +77,10 @@ struct ContentView: View {
             profileTab
         }
         .tint(store.palette.first ?? PT.accent)
+        // A new account starts on Play, which asks for a name and games first.
+        .onChange(of: playerSync.needsSetup, initial: true) { _, needsSetup in
+            if needsSetup { selectedTab = 2 }
+        }
     }
 
     private var tabsWithInbox: some View {

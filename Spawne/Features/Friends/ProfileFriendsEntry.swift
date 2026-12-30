@@ -44,7 +44,7 @@ struct ProfileFriendsEntry: View {
     @StateObject private var social = FriendsService()
     var body: some View {
         NavigationLink {
-            FriendsListView(showsBackButton: true)
+            FriendsListView(showsBackButton: true, initialFilter: .friends)
         } label: {
             VStack(spacing: 3) {
                 Text(social.isReady ? String(social.visibleFriendCount) : "—")

@@ -198,7 +198,7 @@ final class FriendsService: ObservableObject {
         let db = Firestore.firestore()
         let user = db.collection("users").document(uid)
         let card = db.collection("spawnePlayersPublic").document(uid)
-        // A simultaneous profile edit must not be overwritten by a stale refresh.
+        // First share only. After this, PlayerSync keeps the card up to date.
         _ = try await db.runTransaction { transaction, errorPointer in
             do {
                 let fields = try transaction.getDocument(user).data() ?? [:]
@@ -208,15 +208,7 @@ final class FriendsService: ObservableObject {
                         NSLocalizedDescriptionKey: "Turn off Private profile before sharing your player card."
                     ])
                 }
-                let identity = PlayerIdentity(uid: uid, fields: fields)
-                let activity = fields["status"] == nil ? ""
-                    : PlayerPresence(profile: fields).publicCardStatus(isPrivate: false)
-                let cardFields: [String: Any] = [
-                    "name": identity.name, "handle": identity.handle,
-                    "activity": String(activity.prefix(80)),
-                    "isPlaying": activity == PlayerActivityStatus.inGame.rawValue
-                ]
-                transaction.setData(cardFields, forDocument: card, merge: true)
+                transaction.setData(PlayerCard(uid: uid, profile: fields).fields, forDocument: card, merge: true)
                 return nil
             } catch {
                 errorPointer?.pointee = error as NSError
