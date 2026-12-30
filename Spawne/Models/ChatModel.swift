@@ -47,11 +47,27 @@ nonisolated struct ChatThread: Identifiable, Codable {
     }
 }
 
+nonisolated enum ChatMediaType: String, Codable {
+    case image, video
+
+    var label: String { self == .image ? "Photo" : "Video" }
+
+    func deliveryURL(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 2048, let url = URL(string: value),
+              url.scheme == "https", url.host == "res.cloudinary.com",
+              url.user == nil, url.password == nil, url.port == nil,
+              url.path.hasPrefix("/yrd9kv1p/\(rawValue)/upload/") else { return nil }
+        return url
+    }
+}
+
 // Firestore: chats/{chatId}/messages/{messageId}
 nonisolated struct ChatMessage: Identifiable, Codable {
     @DocumentID var id: String? = nil
     var senderId: String
     var senderName: String
     var text: String
+    var mediaType: ChatMediaType? = nil
+    var mediaURL: String? = nil
     @ServerTimestamp var sentAt: Date? = nil
 }

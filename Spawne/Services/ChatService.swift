@@ -109,16 +109,23 @@ final class ChatService {
     func sendMessage(
         _ text: String,
         in chat: ChatThread,
-        from userId: String
+        from userId: String,
+        mediaType: ChatMediaType? = nil,
+        mediaURL: String? = nil
     ) async throws {
 
         guard let chatId = chat.id else {
             return
         }
 
+        guard AuthService.shared.currentUserId == userId, chat.memberIds.contains(userId),
+              (mediaType == nil && mediaURL == nil) || mediaType?.deliveryURL(mediaURL) != nil else {
+            throw URLError(.noPermissionsToReadFile)
+        }
         let senderName = chat.memberNames[userId] ?? "Player"
         let chatReference = chats.document(chatId)
-        let message = ChatMessage(senderId: userId, senderName: senderName, text: text)
+        let message = ChatMessage(senderId: userId, senderName: senderName, text: text,
+                                  mediaType: mediaType, mediaURL: mediaURL)
         let messageRef = chatReference.collection("messages").document()
 
         // One batch so the message, chat preview and alerts are saved together
