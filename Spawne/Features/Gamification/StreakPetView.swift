@@ -14,22 +14,34 @@ struct StreakPetView: View {
     var isAnimated = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isBreathing = false
 
     private var moves: Bool { isAnimated && !reduceMotion }
 
-    private var breathing: Animation? {
-        guard moves else { return nil }
-        return Animation.easeInOut(duration: mood == .happy ? 0.9 : 1.8).repeatForever(autoreverses: true)
+    /// The breathing is worked out from the clock instead of a repeating animation. A repeating
+    /// animation can also pick up the pet's position and make it drift out of its card.
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !moves)) { context in
+            layers(breath: moves ? breath(at: context.date) : 0)
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(stage.name), \(mood.rawValue), \(stage.flameName)")
     }
 
-    var body: some View {
+    /// Goes smoothly from 0 to 1 and back. A happy pet breathes faster.
+    private func breath(at date: Date) -> CGFloat {
+        let period: Double = mood == .happy ? 1.8 : 3.6
+        let progress = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+        return CGFloat((1 - cos(progress * 2 * Double.pi)) / 2)
+    }
+
+    private func layers(breath: CGFloat) -> some View {
         ZStack {
             Image("pet_flame_\(stage.rawValue)")
                 .resizable()
                 .scaledToFit()
                 .frame(width: size * 1.04, height: size * 1.04)
-                .scaleEffect(x: isBreathing ? 1.03 : 1, y: isBreathing ? 1.05 : 1, anchor: .bottom)
+                .scaleEffect(x: 1 + 0.02 * breath, y: 1 + 0.03 * breath, anchor: .bottom)
                 .offset(y: -size * 0.058)
                 .opacity(mood == .happy ? 1 : 0.5)
 
@@ -50,14 +62,10 @@ struct StreakPetView: View {
                 }
             }
             .frame(width: size * 0.78, height: size * 0.78)
-            .scaleEffect(x: 1, y: isBreathing ? 1.02 : 1, anchor: .bottom)
+            .scaleEffect(x: 1, y: 1 + 0.02 * breath, anchor: .bottom)
             .offset(y: size * 0.07)
         }
         .frame(width: size, height: size)
-        .animation(breathing, value: isBreathing)
-        .onAppear { if moves { isBreathing = true } }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(stage.name), \(mood.rawValue), \(stage.flameName)")
     }
 }
 
