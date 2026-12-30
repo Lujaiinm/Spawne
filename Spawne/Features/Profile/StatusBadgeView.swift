@@ -226,6 +226,7 @@ struct ActivityStatusView: View {
     @State private var isSaving = false
     @State private var errorMessage = ""
     @State private var sharingNotice: String?
+    @State private var didSave = false
 
     private var background: Color { PT.bg }
     private var cardColor: Color { PT.card }
@@ -273,15 +274,6 @@ struct ActivityStatusView: View {
                     }
                 }
 
-                // Firebase error message
-
-                if !errorMessage.isEmpty {
-
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundColor(.red)
-                }
-
                 // Status selection heading
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -290,7 +282,7 @@ struct ActivityStatusView: View {
                         .font(.title2)
                         .fontWeight(.bold)
 
-                    Text("Choose automatic presence or a manual status, then tap Save status.")
+                    Text("Tap a status to save it. Use Save settings for changes to your message, visibility, or duration.")
                         .font(.subheadline)
                         .foregroundColor(PT.textSecondary)
                 }
@@ -301,6 +293,7 @@ struct ActivityStatusView: View {
                         automatic = value
                         if value { draftStatus = .online; durationMinutes = 0 }
                         hasEdits = true
+                        Task { await saveStatus(draftStatus) }
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -358,6 +351,9 @@ struct ActivityStatusView: View {
         }
         .foregroundColor(PT.text)
         .background(background.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            statusSaveBar
+        }
 
         // Load status and registered player profile
 
@@ -393,9 +389,6 @@ struct ActivityStatusView: View {
     private var statusSettings: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text("Status settings").font(.title2.bold())
-            if let sharingNotice {
-                Text(sharingNotice).font(.footnote).foregroundStyle(PT.textSecondary)
-            }
             Text("Custom message").font(.subheadline.bold())
             TextField("e.g. Looking for a squad", text: Binding(
                 get: { message },
@@ -438,20 +431,32 @@ struct ActivityStatusView: View {
                     .font(.caption).foregroundColor(PT.textSecondary)
             }
 
-            Button {
-                Task { await saveStatus(draftStatus) }
-            } label: {
-                Text("Save status")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .foregroundStyle(.white)
-                    .background(violet)
-                    .cornerRadius(14)
-            }
-            .buttonStyle(.plain)
         }
         .disabled(isLoading || isSaving || userId == nil)
+    }
+
+    private var statusSaveBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !errorMessage.isEmpty {
+                Text(errorMessage).font(.footnote).foregroundStyle(PT.danger)
+            } else if let sharingNotice, !hasEdits {
+                Text(sharingNotice).font(.footnote).foregroundStyle(PT.textSecondary)
+            } else if didSave && !hasEdits {
+                Label("Status saved", systemImage: "checkmark.circle")
+                    .font(.footnote).foregroundStyle(PT.success)
+            }
+
+            if isSaving || hasEdits {
+                PTPrimaryButton(title: isSaving ? "Saving…" : "Save settings") {
+                    Task { await saveStatus(draftStatus) }
+                }
+                .disabled(isLoading || isSaving || userId == nil)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(background)
     }
 
     // MARK: Load registered player profile
@@ -549,9 +554,12 @@ struct ActivityStatusView: View {
 
             guard Auth.auth().currentUser?.uid == uid else { return }
             hasEdits = false
-            let updated = try await Firestore.firestore().collection("users").document(uid)
-                .getDocument(source: .server)
-            applySaved(updated.data() ?? [:])
+            if let updated = try? await Firestore.firestore().collection("users").document(uid)
+                .getDocument(source: .server), let data = updated.data(),
+                Auth.auth().currentUser?.uid == uid {
+                applySaved(data)
+            }
+            didSave = true
             sharingNotice = shared ? nil : "Saved to your account. Sharing is currently unavailable for this status."
 
         } catch {
@@ -725,6 +733,7 @@ struct ActivityStatusView: View {
             automatic = false
             draftStatus = status
             hasEdits = true
+            Task { await saveStatus(status) }
 
         } label: {
 
