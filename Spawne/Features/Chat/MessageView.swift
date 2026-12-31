@@ -153,12 +153,23 @@ struct MessagesView: View {
     @Binding var requestedHandle: String?
     @Binding var requestedChatID: String?
 
-    init(requestedHandle: Binding<String?> = .constant(nil), requestedChatID: Binding<String?> = .constant(nil)) {
+    // Sends a shared post ID back to ContentView.
+    var onOpenPost: (String) -> Void = { _ in }
+
+    init(
+        requestedHandle: Binding<String?> = .constant(nil),
+        requestedChatID: Binding<String?> = .constant(nil),
+        onOpenPost: @escaping (String) -> Void = { _ in }
+    ) {
         _requestedHandle = requestedHandle
         _requestedChatID = requestedChatID
+        self.onOpenPost = onOpenPost
     }
 
-    private enum Destination: Hashable { case notifications, conversation }
+    private enum Destination: Hashable {
+        case notifications
+        case conversation
+    }
 
     // MARK: Firebase states
 
@@ -178,18 +189,36 @@ struct MessagesView: View {
 
     @State private var query: String = ""
 
-    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isSearching: Bool { !searchTerm.isEmpty }
+    private var searchTerm: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearching: Bool {
+        !searchTerm.isEmpty
+    }
 
     private var visibleChats: [ChatThread] {
-        guard let userId, isSearching else { return inbox.chats }
-        return inbox.chats.filter { $0.title(for: userId).localizedCaseInsensitiveContains(searchTerm) }
+        guard let userId, isSearching else {
+            return inbox.chats
+        }
+
+        return inbox.chats.filter {
+            $0.title(for: userId).localizedCaseInsensitiveContains(searchTerm)
+        }
     }
 
     private var matchingPlayers: [ChatMember] {
         guard let userId else { return [] }
-        let currentRecipients = Set(visibleChats.filter { !$0.isGroup }.flatMap { $0.otherMemberIds(for: userId) })
-        return directoryPlayers.filter { !currentRecipients.contains($0.id) && $0.matches(searchTerm) }
+
+        let currentRecipients = Set(
+            visibleChats
+                .filter { !$0.isGroup }
+                .flatMap { $0.otherMemberIds(for: userId) }
+        )
+
+        return directoryPlayers.filter {
+            !currentRecipients.contains($0.id) && $0.matches(searchTerm)
+        }
     }
 
     var body: some View {
@@ -207,21 +236,34 @@ struct MessagesView: View {
                                 .font(.system(size: 14))
                                 .foregroundColor(.red)
                         }
+
                         if !inbox.chatError.isEmpty {
-                            Text(inbox.chatError).font(.footnote).foregroundStyle(PT.danger)
-                            Button("Retry inbox") { inbox.retryChats() }
+                            Text(inbox.chatError)
                                 .font(.footnote)
+                                .foregroundStyle(PT.danger)
+
+                            Button("Retry inbox") {
+                                inbox.retryChats()
+                            }
+                            .font(.footnote)
                         }
+
                         if !inbox.errorMessage.isEmpty {
-                            Text(inbox.errorMessage).font(.footnote).foregroundStyle(ChatPalette.muted)
-                            Button("Retry notifications") { inbox.retry() }
+                            Text(inbox.errorMessage)
                                 .font(.footnote)
-                                .foregroundColor(ChatPalette.accentText)
+                                .foregroundStyle(ChatPalette.muted)
+
+                            Button("Retry notifications") {
+                                inbox.retry()
+                            }
+                            .font(.footnote)
+                            .foregroundColor(ChatPalette.accentText)
                         }
 
                         if !isSearching || inbox.isLoadingChats || !visibleChats.isEmpty {
                             recentSection
                         }
+
                         if isSearching {
                             playerSearchResults
                         }
@@ -231,21 +273,33 @@ struct MessagesView: View {
                     .padding(.bottom, 120)
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                header
+            }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Destination.self) { route in
                 switch route {
                 case .notifications:
                     NotificationsView()
+
                 case .conversation:
                     if let selectedChat, let userId {
-                        ChatRoomView(chat: selectedChat, userId: userId).id(selectedChat.id)
+                        ChatRoomView(
+                            chat: selectedChat,
+                            userId: userId,
+                            onOpenSharedPost: { postId in
+                                onOpenPost(postId)
+                            }
+                        )
+                        .id(selectedChat.id)
                     }
                 }
             }
         }
         .sheet(item: $composer, onDismiss: {
-            if selectedChat != nil { path = [.conversation] }
+            if selectedChat != nil {
+                path = [.conversation]
+            }
         }) { mode in
             ChatComposerView(mode: mode) { chat in
                 selectedChat = chat
@@ -260,7 +314,9 @@ struct MessagesView: View {
         }
         .task(id: requestedChatID) {
             guard let chatId = requestedChatID else { return }
+
             await openChat(id: chatId)
+
             if !Task.isCancelled, requestedChatID == chatId {
                 requestedChatID = nil
             }
@@ -270,7 +326,9 @@ struct MessagesView: View {
             inbox.start()
         }
         .task(id: isSearching) {
-            if isSearching { await loadDirectory() }
+            if isSearching {
+                await loadDirectory()
+            }
         }
     }
 
@@ -281,11 +339,18 @@ struct MessagesView: View {
             let uid = try await AuthService.shared.signInIfNeeded()
             let chat = try await ChatService.shared.fetchChat(chatId: chatId)
 
-            guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
+            guard !Task.isCancelled,
+                  AuthService.shared.currentUserId == uid else {
+                return
+            }
+
             userId = uid
             showConversation(chat)
+
         } catch {
-            errorMessage = error.friendlyDescription(action: "open this chat")
+            errorMessage = error.friendlyDescription(
+                action: "open this chat"
+            )
         }
     }
 
@@ -296,18 +361,29 @@ struct MessagesView: View {
             Text("Messages")
                 .font(.system(size: 26, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
+
             Spacer()
-            Button { path.append(.notifications) } label: { InboxBell() }
-                .buttonStyle(.plain)
+
+            Button {
+                path.append(.notifications)
+            } label: {
+                InboxBell()
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
         .background(PT.bg)
-        .overlay(alignment: .bottom) { Rectangle().fill(PT.stroke).frame(height: 1) }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(PT.stroke)
+                .frame(height: 1)
+        }
     }
 
     private func showConversation(_ chat: ChatThread) {
         selectedChat = chat
+
         if composer != nil {
             composer = nil
         } else {
@@ -320,6 +396,7 @@ struct MessagesView: View {
             actionButton(icon: "bubble.left", label: "New message") {
                 openComposer(.direct(handle: ""))
             }
+
             actionButton(icon: "person.2", label: "Create group") {
                 openComposer(.group)
             }
@@ -332,11 +409,16 @@ struct MessagesView: View {
         composer = mode
     }
 
-    private func actionButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func actionButton(
+        icon: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
                     .font(.system(size: 18))
+
                 Text(label)
                     .font(.system(size: 16, weight: .semibold))
             }
@@ -357,10 +439,16 @@ struct MessagesView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 18))
                 .foregroundColor(ChatPalette.muted)
-            TextField("", text: $query, prompt: Text("Search chats or players").foregroundColor(ChatPalette.muted))
-                .font(.system(size: 17))
-                .foregroundColor(PT.text)
-                .autocorrectionDisabled()
+
+            TextField(
+                "",
+                text: $query,
+                prompt: Text("Search chats or players")
+                    .foregroundColor(ChatPalette.muted)
+            )
+            .font(.system(size: 17))
+            .foregroundColor(PT.text)
+            .autocorrectionDisabled()
         }
         .padding(.horizontal, 18)
         .frame(height: 58)
@@ -380,32 +468,60 @@ struct MessagesView: View {
 
             if directoryLoading {
                 ProgressView("Finding players")
+
             } else {
                 ForEach(matchingPlayers) { player in
                     Button {
-                        Task { await startDirectChat(with: player) }
+                        Task {
+                            await startDirectChat(with: player)
+                        }
                     } label: {
                         HStack(spacing: 12) {
-                            ChatAvatar(name: player.name, accent: player.accent, presence: nil, size: 40)
+                            ChatAvatar(
+                                name: player.name,
+                                accent: player.accent,
+                                presence: nil,
+                                size: 40
+                            )
+
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(player.name).foregroundStyle(PT.text)
+                                Text(player.name)
+                                    .foregroundStyle(PT.text)
+
                                 if !player.handle.isEmpty {
-                                    Text(player.handle).font(.caption).foregroundStyle(ChatPalette.muted)
+                                    Text(player.handle)
+                                        .font(.caption)
+                                        .foregroundStyle(ChatPalette.muted)
                                 }
                             }
+
                             Spacer()
-                            Image(systemName: "bubble.left").foregroundStyle(ChatPalette.accentText)
+
+                            Image(systemName: "bubble.left")
+                                .foregroundStyle(ChatPalette.accentText)
                         }
                         .padding(10)
-                        .background(ChatPalette.card, in: RoundedRectangle(cornerRadius: 14))
+                        .background(
+                            ChatPalette.card,
+                            in: RoundedRectangle(cornerRadius: 14)
+                        )
                     }
                     .buttonStyle(.plain)
                     .disabled(openingPlayer)
                 }
+
                 if let directoryError {
-                    Text(directoryError).font(.footnote).foregroundStyle(.red)
-                    Button("Retry player search") { Task { await loadDirectory() } }
-                } else if matchingPlayers.isEmpty, visibleChats.isEmpty {
+                    Text(directoryError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+
+                    Button("Retry player search") {
+                        Task {
+                            await loadDirectory()
+                        }
+                    }
+
+                } else if matchingPlayers.isEmpty && visibleChats.isEmpty {
                     Text("No chats or players match your search.")
                         .foregroundStyle(ChatPalette.muted)
                 }
@@ -416,26 +532,50 @@ struct MessagesView: View {
     private func loadDirectory() async {
         directoryLoading = true
         directoryError = nil
-        defer { directoryLoading = false }
+
+        defer {
+            directoryLoading = false
+        }
+
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-            let players = try await ChatService.shared.listPlayers(excluding: uid)
-            if !Task.isCancelled { directoryPlayers = players }
+            let players = try await ChatService.shared.listPlayers(
+                excluding: uid
+            )
+
+            if !Task.isCancelled {
+                directoryPlayers = players
+            }
+
         } catch {
-            if !Task.isCancelled { directoryError = error.localizedDescription }
+            if !Task.isCancelled {
+                directoryError = error.localizedDescription
+            }
         }
     }
 
     private func startDirectChat(with player: ChatMember) async {
         guard !openingPlayer else { return }
+
         openingPlayer = true
         directoryError = nil
-        defer { openingPlayer = false }
+
+        defer {
+            openingPlayer = false
+        }
+
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-            let chat = try await ChatService.shared.startChat(userId: uid, players: [player], groupName: nil)
+
+            let chat = try await ChatService.shared.startChat(
+                userId: uid,
+                players: [player],
+                groupName: nil
+            )
+
             userId = uid
             showConversation(chat)
+
         } catch {
             directoryError = "Unable to start chat: \(error.localizedDescription)"
         }
@@ -455,6 +595,7 @@ struct MessagesView: View {
                     .tint(ChatPalette.muted)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
+
             } else if let userId, !visibleChats.isEmpty {
                 ForEach(visibleChats) { chat in
                     Button {
@@ -464,6 +605,7 @@ struct MessagesView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
+
             } else {
                 VStack(spacing: 10) {
                     Button {
@@ -476,10 +618,15 @@ struct MessagesView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Start a message")
-                    Text(isSearching ? "No conversations found" : "No conversations yet. Tap the bubble to start one.")
-                        .font(.system(size: 15))
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(ChatPalette.muted)
+
+                    Text(
+                        isSearching
+                            ? "No conversations found"
+                            : "No conversations yet. Tap the bubble to start one."
+                    )
+                    .font(.system(size: 15))
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(ChatPalette.muted)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 40)
@@ -488,16 +635,28 @@ struct MessagesView: View {
         .padding(.top, 10)
     }
 
-    private func threadRow(_ chat: ChatThread, userId: String) -> some View {
+    private func threadRow(
+        _ chat: ChatThread,
+        userId: String
+    ) -> some View {
         let title = chat.title(for: userId)
         let unread = inbox.unreadCount(for: chat)
 
         return VStack(spacing: 0) {
             HStack(spacing: 16) {
                 if chat.isGroup {
-                    GroupAvatar(members: chat.members(excluding: userId), size: 44)
+                    GroupAvatar(
+                        members: chat.members(excluding: userId),
+                        size: 44
+                    )
                 } else {
-                    ChatAvatar(name: title, accent: ChatPalette.accent(for: title), presence: nil, size: 44, ring: 3)
+                    ChatAvatar(
+                        name: title,
+                        accent: ChatPalette.accent(for: title),
+                        presence: nil,
+                        size: 44,
+                        ring: 3
+                    )
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -506,14 +665,26 @@ struct MessagesView: View {
                             .lineLimit(1)
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(PT.text)
+
                         Spacer()
+
                         Text(chat.lastMessageAt?.shortTimeAgo ?? "")
                             .font(.system(size: 14))
                             .foregroundColor(ChatPalette.muted)
                     }
+
                     Text(chat.preview(for: userId))
-                        .font(.system(size: 16, weight: unread > 0 ? .semibold : .regular))
-                        .foregroundColor(unread > 0 ? PT.text.opacity(0.85) : ChatPalette.muted)
+                        .font(
+                            .system(
+                                size: 16,
+                                weight: unread > 0 ? .semibold : .regular
+                            )
+                        )
+                        .foregroundColor(
+                            unread > 0
+                                ? PT.text.opacity(0.85)
+                                : ChatPalette.muted
+                        )
                         .lineLimit(1)
                 }
 

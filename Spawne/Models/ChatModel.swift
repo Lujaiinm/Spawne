@@ -62,6 +62,17 @@ nonisolated enum ChatMediaType: String, Codable {
     }
 }
 
+// MARK: - Shared Post Preview Naba
+
+nonisolated struct SharedPostPreview: Codable {
+    var postId: String
+    var authorName: String
+    var content: String
+    var game: String
+    var mediaURL: String?
+    var mediaType: String?
+}
+
 // Firestore: chats/{chatId}/messages/{messageId}
 nonisolated struct ChatMessage: Identifiable, Codable {
     @DocumentID var id: String? = nil
@@ -70,5 +81,6 @@ nonisolated struct ChatMessage: Identifiable, Codable {
     var text: String
     var mediaType: ChatMediaType? = nil
     var mediaURL: String? = nil
+    var sharedPost: SharedPostPreview? = nil
     @ServerTimestamp var sentAt: Date? = nil
 }

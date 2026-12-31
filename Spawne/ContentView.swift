@@ -9,15 +9,23 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var phase
 
     private let playerSync = PlayerSync.shared
+
     @State private var selectedTab = 4
     @State private var requestedChatHandle: String?
     @State private var requestedChatID: String?
+    @State private var requestedPostID: String?
     @State private var activeDestination: PlayHubView.Destination?
+
     @State private var showScreenTimeAlert = false
     @State private var showScreenTimeWarning = false
 
+    // Wellness Break
+    @State private var showBreakReminder = false
+    @State private var showWellnessRewardResult = false
+    @State private var wellnessRewardMessage = ""
+
     private var homeTab: some View {
-        HomeFeedView()
+        HomeFeedView(requestedPostID: $requestedPostID)
             .tabItem {
                 Label("Home", systemImage: "house")
             }
@@ -51,7 +59,11 @@ struct ContentView: View {
     private var inboxTab: some View {
         MessagesView(
             requestedHandle: $requestedChatHandle,
-            requestedChatID: $requestedChatID
+            requestedChatID: $requestedChatID,
+            onOpenPost: { postId in
+                requestedPostID = postId
+                selectedTab = 0
+            }
         )
         .tabItem {
             Label("Inbox", systemImage: "bubble.left")
@@ -77,9 +89,10 @@ struct ContentView: View {
             profileTab
         }
         .tint(store.palette.first ?? PT.accent)
-        // A new account starts on Play, which asks for a name and games first.
         .onChange(of: playerSync.needsSetup, initial: true) { _, needsSetup in
-            if needsSetup { selectedTab = 2 }
+            if needsSetup {
+                selectedTab = 2
+            }
         }
     }
 
@@ -95,9 +108,10 @@ struct ContentView: View {
                 requestedChatID = chatId
                 inbox.pendingChatId = nil
             }
-            // A tapped streak reminder opens the Play tab, which then shows the Daily Drop.
             .onChange(of: reminders.openCount, initial: true) { _, count in
-                if count > 0 { selectedTab = 2 }
+                if count > 0 {
+                    selectedTab = 2
+                }
             }
     }
 
@@ -159,6 +173,8 @@ struct ContentView: View {
                     screenTime.stopTracking()
                 }
             }
+
+            // Screen-Time Warning
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: .spawneScreenTimeWarning
@@ -166,6 +182,8 @@ struct ContentView: View {
             ) { _ in
                 showScreenTimeWarning = true
             }
+
+            // Screen-Time Limit
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: .spawneScreenTimeLimitReached
@@ -173,6 +191,17 @@ struct ContentView: View {
             ) { _ in
                 showScreenTimeAlert = true
             }
+
+            // Wellness Break Reminder
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: .spawneBreakReminder
+                )
+            ) { _ in
+                showBreakReminder = true
+            }
+
+            // 80% Warning
             .alert(
                 "Screen-Time Reminder",
                 isPresented: $showScreenTimeWarning
@@ -183,6 +212,8 @@ struct ContentView: View {
                     "You've used 80% of your daily Spawne limit (\(screenTime.formattedUsage) of \(screenTime.formattedLimit)). Consider taking a short break."
                 )
             }
+
+            // Daily Limit Reached
             .alert(
                 "Daily Screen-Time Limit",
                 isPresented: $showScreenTimeAlert
@@ -193,7 +224,42 @@ struct ContentView: View {
                     "You've reached your daily Spawne usage limit of \(screenTime.formattedLimit). Consider taking a break."
                 )
             }
-            .alert("Daily Drop & Rewards", isPresented: issueIsShown) {
+
+            // Wellness Break Confirmation
+            .alert(
+                "Time for a Break!",
+                isPresented: $showBreakReminder
+            ) {
+                Button("I took a break") {
+                    claimWellnessReward()
+                }
+
+                Button("Snooze") {
+                    screenTime.snoozeBreakReminder()
+                }
+
+                Button("Not now", role: .cancel) {}
+            } message: {
+                Text(
+                    "You've been using Spawne for a while. Take a short break to rest your eyes and recharge. Confirm your break to earn 20 SP once per day!"
+                )
+            }
+
+            // Wellness Reward Result
+            .alert(
+                "Wellness Reward",
+                isPresented: $showWellnessRewardResult
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(wellnessRewardMessage)
+            }
+
+            // Daily Drop Error
+            .alert(
+                "Daily Drop & Rewards",
+                isPresented: issueIsShown
+            ) {
                 Button("Retry") {
                     store.retry()
                 }
@@ -202,10 +268,29 @@ struct ContentView: View {
             } message: {
                 Text(store.issue ?? "")
             }
+
             .onDisappear {
                 ActivityPresenceController.shared.leaveForeground()
                 screenTime.stopTracking()
             }
+    }
+
+    // MARK: - Claim Wellness Reward
+
+    private func claimWellnessReward() {
+        Task {
+            do {
+                try await store.claimWellnessBreakReward()
+
+                wellnessRewardMessage =
+                    "Great job! You've earned 20 SP for taking a healthy break."
+
+            } catch {
+                wellnessRewardMessage = error.localizedDescription
+            }
+
+            showWellnessRewardResult = true
+        }
     }
 }
 

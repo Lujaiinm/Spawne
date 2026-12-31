@@ -1234,6 +1234,19 @@ final class DropStore: ObservableObject {
             return fields
         }
     }
+    /// Awards 20 SP once per Bahrain day for taking a healthy break.
+        func claimWellnessBreakReward() async throws {
+            refreshDay()
+            let day = today
+
+            try await changePoints(by: 20) { data in
+                guard FirestoreValue.int(data["wellnessBreakDay"]) != day else {
+                    throw DropStoreError.alreadyClaimed
+                }
+
+                return ["wellnessBreakDay": day]
+            }
+        }
 
     private func purchase(
         cost: Int,

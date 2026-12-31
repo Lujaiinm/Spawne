@@ -12,6 +12,13 @@ final class ScreenTimeTracker: ObservableObject {
     @Published private(set) var todaySeconds: Int = 0
     @Published private(set) var dailyLimitHours: Double = 3.0
     @Published private(set) var guardianEnabled: Bool = true
+
+    @Published private(set) var breakIntervalMinutes: Int = 60
+    @Published private(set) var quietHoursEnabled: Bool = false
+    @Published private(set) var quietHoursStartMinute: Int = 22 * 60
+    @Published private(set) var quietHoursEndMinute: Int = 8 * 60
+    @Published private(set) var snoozeMinutes: Int = 15
+
     @Published private(set) var hasReachedLimit = false
     @Published private(set) var isTracking = false
     @Published private(set) var loadError: String?
@@ -22,8 +29,6 @@ final class ScreenTimeTracker: ObservableObject {
     private var trackingTask: Task<Void, Never>?
     private var flushTask: Task<Void, Never>?
 
-    // Keep pending time separated by day so a midnight reset
-    // never saves yesterday's seconds into today's document.
     private var pendingByDay: [String: Int] = [:]
 
     private var currentDayKey: String?
@@ -31,6 +36,9 @@ final class ScreenTimeTracker: ObservableObject {
     private var hasLoadedToday = false
     private var warningWasTriggered = false
     private var limitAlertWasTriggered = false
+
+    // Stored locally. Never write this field into screenTime documents.
+    private var nextBreakReminderAtSeconds: Int?
 
     private let warningThreshold = 0.80
 
@@ -165,6 +173,7 @@ final class ScreenTimeTracker: ObservableObject {
         pendingByDay[day, default: 0] += 1
 
         checkDailyLimit()
+        checkBreakReminder()
 
         let pendingTotal = pendingByDay.values.reduce(0, +)
 
@@ -194,11 +203,25 @@ final class ScreenTimeTracker: ObservableObject {
             dailyLimitHours = 3.0
         }
 
-        if let savedEnabled = userData["guardianEnabled"] as? Bool {
-            guardianEnabled = savedEnabled
-        } else {
-            guardianEnabled = true
-        }
+        guardianEnabled = userData["guardianEnabled"] as? Bool ?? true
+
+        breakIntervalMinutes = Self.clampedBreakInterval(
+            Self.readInt(userData["breakIntervalMinutes"]) ?? 60
+        )
+
+        quietHoursEnabled = userData["quietHoursEnabled"] as? Bool ?? false
+
+        quietHoursStartMinute = Self.clampedMinute(
+            Self.readInt(userData["quietHoursStartMinute"]) ?? 22 * 60
+        )
+
+        quietHoursEndMinute = Self.clampedMinute(
+            Self.readInt(userData["quietHoursEndMinute"]) ?? 8 * 60
+        )
+
+        snoozeMinutes = Self.clampedSnooze(
+            Self.readInt(userData["snoozeMinutes"]) ?? 15
+        )
 
         let day = todayKey
         currentDayKey = day
@@ -212,12 +235,23 @@ final class ScreenTimeTracker: ObservableObject {
         guard AuthService.shared.currentUserId == uid else { return }
 
         todaySeconds = readSeconds(from: usageDocument.data())
-        hasLoadedToday = true
 
+        hasLoadedToday = true
         warningWasTriggered = false
         limitAlertWasTriggered = false
 
+        nextBreakReminderAtSeconds = defaultNextBreakThreshold()
+
         checkDailyLimit()
+        checkBreakReminder()
+    }
+
+    private static func readInt(_ value: Any?) -> Int? {
+        guard let value else { return nil }
+        if let number = value as? NSNumber {
+            return number.intValue
+        }
+        return value as? Int
     }
 
     private func readSeconds(from data: [String: Any]?) -> Int {
@@ -245,6 +279,7 @@ final class ScreenTimeTracker: ObservableObject {
 
         warningWasTriggered = false
         limitAlertWasTriggered = false
+        nextBreakReminderAtSeconds = nil
 
         do {
             guard let uid = currentUserID,
@@ -264,7 +299,10 @@ final class ScreenTimeTracker: ObservableObject {
             currentDayKey = todayKey
             hasLoadedToday = true
 
+            nextBreakReminderAtSeconds = defaultNextBreakThreshold()
+
             checkDailyLimit()
+            checkBreakReminder()
         } catch {
             loadError = "Couldn't refresh today's screen-time data."
             print("Screen-Time day reset error: \(error.localizedDescription)")
@@ -276,9 +314,9 @@ final class ScreenTimeTracker: ObservableObject {
     private func flushPendingTime() async {
         guard !pendingByDay.isEmpty else { return }
 
-        // Prevent two simultaneous saves from sending the same seconds.
         if let flushTask {
             await flushTask.value
+
             if !pendingByDay.isEmpty {
                 await flushPendingTime()
             }
@@ -296,7 +334,8 @@ final class ScreenTimeTracker: ObservableObject {
                         domain: "SpawneScreenTime",
                         code: 1,
                         userInfo: [
-                            NSLocalizedDescriptionKey: "Account changed before usage could be saved."
+                            NSLocalizedDescriptionKey:
+                                "Account changed before usage could be saved."
                         ]
                     )
                 }
@@ -329,6 +368,86 @@ final class ScreenTimeTracker: ObservableObject {
         flushTask = nil
     }
 
+    // MARK: - Break Reminders
+
+    private static func clampedBreakInterval(_ value: Int) -> Int {
+        min(max(value, 15), 180)
+    }
+
+    private static func clampedMinute(_ value: Int) -> Int {
+        min(max(value, 0), 1439)
+    }
+
+    private static func clampedSnooze(_ value: Int) -> Int {
+        min(max(value, 5), 60)
+    }
+
+    private func isWithinQuietHours(at date: Date = Date()) -> Bool {
+        guard quietHoursEnabled else { return false }
+
+        let components = bahrainCalendar.dateComponents(
+            [.hour, .minute],
+            from: date
+        )
+
+        let currentMinute =
+            (components.hour ?? 0) * 60 + (components.minute ?? 0)
+
+        let start = quietHoursStartMinute
+        let end = quietHoursEndMinute
+
+        guard start != end else { return false }
+
+        if start < end {
+            return currentMinute >= start && currentMinute < end
+        }
+
+        return currentMinute >= start || currentMinute < end
+    }
+
+    private func defaultNextBreakThreshold() -> Int {
+        let intervalSeconds = breakIntervalMinutes * 60
+        guard intervalSeconds > 0 else { return todaySeconds + 3600 }
+
+        return ((todaySeconds / intervalSeconds) + 1) * intervalSeconds
+    }
+
+    private func checkBreakReminder() {
+        guard hasLoadedToday,
+              guardianEnabled,
+              !hasReachedLimit,
+              !isWithinQuietHours() else {
+            return
+        }
+
+        if nextBreakReminderAtSeconds == nil {
+            nextBreakReminderAtSeconds =
+                todaySeconds + breakIntervalMinutes * 60
+        }
+
+        guard let nextBreakReminderAtSeconds,
+              todaySeconds >= nextBreakReminderAtSeconds else {
+            return
+        }
+
+        NotificationCenter.default.post(
+            name: .spawneBreakReminder,
+            object: nil
+        )
+
+        scheduleNextBreakReminder(afterMinutes: breakIntervalMinutes)
+    }
+
+    private func scheduleNextBreakReminder(afterMinutes minutes: Int) {
+        let safeMinutes = min(max(minutes, 5), 180)
+
+        nextBreakReminderAtSeconds = todaySeconds + safeMinutes * 60
+    }
+
+    func snoozeBreakReminder() {
+        scheduleNextBreakReminder(afterMinutes: snoozeMinutes)
+    }
+
     // MARK: - Daily Limit
 
     private func checkDailyLimit() {
@@ -340,11 +459,15 @@ final class ScreenTimeTracker: ObservableObject {
         let reached = todaySeconds >= dailyLimitSeconds
         hasReachedLimit = reached
 
-        let warningPoint = Int(Double(dailyLimitSeconds) * warningThreshold)
+        let warningPoint = Int(
+            Double(dailyLimitSeconds) * warningThreshold
+        )
 
         if todaySeconds >= warningPoint,
            !warningWasTriggered,
-           !reached {
+           !reached,
+           !isWithinQuietHours() {
+
             warningWasTriggered = true
 
             NotificationCenter.default.post(
@@ -353,7 +476,10 @@ final class ScreenTimeTracker: ObservableObject {
             )
         }
 
-        if reached && !limitAlertWasTriggered {
+        if reached,
+           !limitAlertWasTriggered,
+           !isWithinQuietHours() {
+
             limitAlertWasTriggered = true
 
             NotificationCenter.default.post(
@@ -365,11 +491,40 @@ final class ScreenTimeTracker: ObservableObject {
 
     // MARK: - Update Settings
 
+    // Backward-compatible method for the existing ProfileView.
     func updateSettings(
         dailyLimit: Double,
         enabled: Bool
     ) async {
+        await updateSettings(
+            dailyLimit: dailyLimit,
+            enabled: enabled,
+            breakInterval: breakIntervalMinutes,
+            quietHoursEnabled: quietHoursEnabled,
+            quietStartMinute: quietHoursStartMinute,
+            quietEndMinute: quietHoursEndMinute,
+            snooze: snoozeMinutes
+        )
+    }
+
+    func updateSettings(
+        dailyLimit: Double,
+        enabled: Bool,
+        breakInterval: Int,
+        quietHoursEnabled: Bool,
+        quietStartMinute: Int,
+        quietEndMinute: Int,
+        snooze: Int
+    ) async {
+
         let safeLimit = min(max(dailyLimit, 1), 8)
+        let safeBreakInterval = Self.clampedBreakInterval(breakInterval)
+        let safeQuietStart = Self.clampedMinute(quietStartMinute)
+        let safeQuietEnd = Self.clampedMinute(quietEndMinute)
+        let safeSnooze = Self.clampedSnooze(snooze)
+
+        let intervalChanged =
+            safeBreakInterval != breakIntervalMinutes
 
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
@@ -378,7 +533,12 @@ final class ScreenTimeTracker: ObservableObject {
                 .document(uid)
                 .setData([
                     "dailyScreenTimeLimit": safeLimit,
-                    "guardianEnabled": enabled
+                    "guardianEnabled": enabled,
+                    "breakIntervalMinutes": safeBreakInterval,
+                    "quietHoursEnabled": quietHoursEnabled,
+                    "quietHoursStartMinute": safeQuietStart,
+                    "quietHoursEndMinute": safeQuietEnd,
+                    "snoozeMinutes": safeSnooze
                 ], merge: true)
 
             guard AuthService.shared.currentUserId == uid else { return }
@@ -386,9 +546,23 @@ final class ScreenTimeTracker: ObservableObject {
             currentUserID = uid
             dailyLimitHours = safeLimit
             guardianEnabled = enabled
+
+            breakIntervalMinutes = safeBreakInterval
+            self.quietHoursEnabled = quietHoursEnabled
+            quietHoursStartMinute = safeQuietStart
+            quietHoursEndMinute = safeQuietEnd
+            snoozeMinutes = safeSnooze
+
             loadError = nil
 
+            if intervalChanged || nextBreakReminderAtSeconds == nil {
+                nextBreakReminderAtSeconds =
+                    todaySeconds + safeBreakInterval * 60
+            }
+
             checkDailyLimit()
+            checkBreakReminder()
+
         } catch {
             loadError = "Couldn't save screen-time settings."
             print("Screen-Time settings error: \(error.localizedDescription)")
@@ -419,13 +593,17 @@ final class ScreenTimeTracker: ObservableObject {
 
             guard AuthService.shared.currentUserId == uid else { return }
 
-            // Keep locally counted seconds; Firestore may not yet include
-            // the latest pending seconds.
             let savedSeconds = readSeconds(from: document.data())
             let pendingToday = pendingByDay[todayKey, default: 0]
 
-            todaySeconds = max(todaySeconds, savedSeconds + pendingToday)
+            todaySeconds = max(
+                todaySeconds,
+                savedSeconds + pendingToday
+            )
+
             checkDailyLimit()
+            checkBreakReminder()
+
         } catch {
             loadError = "Couldn't refresh screen-time data."
             print("Screen-Time refresh error: \(error.localizedDescription)")
@@ -439,9 +617,19 @@ final class ScreenTimeTracker: ObservableObject {
 
         currentUserID = nil
         currentDayKey = nil
+
         todaySeconds = 0
         dailyLimitHours = 3.0
         guardianEnabled = true
+
+        breakIntervalMinutes = 60
+        quietHoursEnabled = false
+        quietHoursStartMinute = 22 * 60
+        quietHoursEndMinute = 8 * 60
+        snoozeMinutes = 15
+
+        nextBreakReminderAtSeconds = nil
+
         hasReachedLimit = false
         hasLoadedToday = false
         warningWasTriggered = false
@@ -450,10 +638,16 @@ final class ScreenTimeTracker: ObservableObject {
     }
 }
 
+// MARK: - Notifications
+
 extension Notification.Name {
+
     static let spawneScreenTimeWarning =
         Notification.Name("spawneScreenTimeWarning")
 
     static let spawneScreenTimeLimitReached =
         Notification.Name("spawneScreenTimeLimitReached")
+
+    static let spawneBreakReminder =
+        Notification.Name("spawneBreakReminder")
 }

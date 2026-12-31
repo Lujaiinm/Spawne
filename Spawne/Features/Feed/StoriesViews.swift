@@ -344,8 +344,27 @@ struct StoryViewerView: View {
     @State private var progress: CGFloat = 0
     @State private var player: AVPlayer?
 
+    @FocusState private var isReplyFieldFocused: Bool
+
+    @State private var replyToDelete: FeedStoryReply?
+    @State private var showDeleteReplyConfirmation = false
+    @State private var isDeletingReply = false
+
+    @State private var showDeleteStoryConfirmation = false
+    @State private var isDeletingStory = false
+
     private let mint = Color(red: 0.0, green: 0.96, blue: 0.83)
     private let imageDuration: Double = 5.0
+
+    // MARK: - Pause State
+
+    private var isStoryPaused: Bool {
+        isReplyFieldFocused ||
+        showDeleteReplyConfirmation ||
+        isDeletingReply ||
+        showDeleteStoryConfirmation ||
+        isDeletingStory
+    }
 
     // MARK: - Initialization
 
@@ -376,7 +395,7 @@ struct StoryViewerView: View {
         }
 
         let firstIndex = orderedStories.firstIndex {
-            $0.authorId == initialStory.authorId
+            $0.id == initialStory.id
         } ?? 0
 
         _currentIndex = State(initialValue: firstIndex)
@@ -434,7 +453,10 @@ struct StoryViewerView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        PublicPlayerProfileLink(playerID: currentStory.authorId, name: currentStory.authorName) {
+                        PublicPlayerProfileLink(
+                            playerID: currentStory.authorId,
+                            name: currentStory.authorName
+                        ) {
                             Text(currentStory.authorName)
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundColor(.white)
@@ -447,7 +469,23 @@ struct StoryViewerView: View {
 
                     Spacer()
 
+                    if currentStory.authorId == currentUserID {
+                        Button {
+                            isReplyFieldFocused = false
+                            showDeleteStoryConfirmation = true
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.red)
+                                .padding(10)
+                                .background(Color.red.opacity(0.12))
+                                .clipShape(Circle())
+                        }
+                        .disabled(isDeletingStory)
+                    }
+
                     Button {
+                        isReplyFieldFocused = false
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
@@ -471,13 +509,58 @@ struct StoryViewerView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task(id: currentStory.id) {
             progress = 0
+            replyText = ""
+            isReplyFieldFocused = false
+            replyToDelete = nil
+            showDeleteReplyConfirmation = false
+            showDeleteStoryConfirmation = false
+
             prepareCurrentMedia()
             await loadReplies()
             await runStoryTimer()
         }
+        .onChange(of: isStoryPaused) { _, paused in
+            if paused {
+                player?.pause()
+            } else if currentStory.mediaType == "video" {
+                player?.play()
+            }
+        }
         .onDisappear {
             player?.pause()
             player = nil
+        }
+        .alert(
+            "Delete Reply?",
+            isPresented: $showDeleteReplyConfirmation
+        ) {
+            Button("Cancel", role: .cancel) {
+                replyToDelete = nil
+            }
+
+            Button("Delete", role: .destructive) {
+                Task {
+                    await deleteSelectedReply()
+                }
+            }
+            .disabled(isDeletingReply)
+        } message: {
+            Text("Are you sure you want to delete this reply?")
+        }
+        .confirmationDialog(
+            "Delete Story?",
+            isPresented: $showDeleteStoryConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Story", role: .destructive) {
+                Task {
+                    await deleteCurrentStory()
+                }
+            }
+
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This story and its replies will be deleted permanently.")
         }
         .preferredColorScheme(.dark)
     }
@@ -547,6 +630,7 @@ struct StoryViewerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isStoryPaused)
 
                     Button {
                         nextStory()
@@ -555,6 +639,7 @@ struct StoryViewerView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(isStoryPaused)
                 }
                 .padding(.top, 35)
                 .padding(.bottom, 5)
@@ -651,12 +736,16 @@ struct StoryViewerView: View {
         newPlayer.automaticallyWaitsToMinimizeStalling = true
 
         player = newPlayer
-        newPlayer.play()
+
+        if !isStoryPaused {
+            newPlayer.play()
+        }
     }
 
     // MARK: - Navigation
 
     private func nextStory() {
+        guard !isStoryPaused else { return }
         guard !orderedStories.isEmpty else {
             dismiss()
             return
@@ -674,6 +763,7 @@ struct StoryViewerView: View {
     }
 
     private func previousStory() {
+        guard !isStoryPaused else { return }
         guard !orderedStories.isEmpty else { return }
 
         if progress > 0.15 {
@@ -707,11 +797,10 @@ struct StoryViewerView: View {
     private func runStoryTimer() async {
         progress = 0
 
-        // Images stay for 5 seconds.
         if currentStory.mediaType == "image" {
-            let steps = 50
+            var elapsed: Double = 0
 
-            for step in 1...steps {
+            while elapsed < imageDuration {
                 if Task.isCancelled { return }
 
                 try? await Task.sleep(
@@ -720,17 +809,21 @@ struct StoryViewerView: View {
 
                 if Task.isCancelled { return }
 
-                progress = CGFloat(step) / CGFloat(steps)
+                if !isStoryPaused {
+                    elapsed += 0.1
+                    progress = CGFloat(
+                        min(elapsed / imageDuration, 1)
+                    )
+                }
             }
 
-            if !Task.isCancelled {
+            if !Task.isCancelled && !isStoryPaused {
                 nextStory()
             }
 
             return
         }
 
-        // Videos stay until their actual playback finishes.
         guard currentStory.mediaType == "video",
               let player,
               let item = player.currentItem else {
@@ -743,25 +836,27 @@ struct StoryViewerView: View {
                 return
             }
 
-            let duration = item.duration.seconds
-            let currentTime = player.currentTime().seconds
+            if !isStoryPaused {
+                let duration = item.duration.seconds
+                let currentTime = player.currentTime().seconds
 
-            if duration.isFinite,
-               duration > 0,
-               currentTime.isFinite {
+                if duration.isFinite,
+                   duration > 0,
+                   currentTime.isFinite {
 
-                progress = CGFloat(
-                    min(max(currentTime / duration, 0), 1)
-                )
+                    progress = CGFloat(
+                        min(max(currentTime / duration, 0), 1)
+                    )
 
-                if currentTime >= duration - 0.15 {
-                    progress = 1
+                    if currentTime >= duration - 0.15 {
+                        progress = 1
 
-                    if !Task.isCancelled {
-                        nextStory()
+                        if !Task.isCancelled && !isStoryPaused {
+                            nextStory()
+                        }
+
+                        return
                     }
-
-                    return
                 }
             }
 
@@ -800,16 +895,44 @@ struct StoryViewerView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(replies) { reply in
-                            VStack(alignment: .leading, spacing: 4) {
-                                PublicPlayerProfileLink(playerID: reply.authorId, name: reply.authorName) {
-                                    Text(reply.authorName)
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundColor(mint)
+                            HStack(alignment: .top, spacing: 8) {
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    PublicPlayerProfileLink(
+                                        playerID: reply.authorId,
+                                        name: reply.authorName
+                                    ) {
+                                        Text(reply.authorName)
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(mint)
+                                    }
+
+                                    Text(reply.text)
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.white)
+                                        .fixedSize(
+                                            horizontal: false,
+                                            vertical: true
+                                        )
                                 }
 
-                                Text(reply.text)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(.white)
+                                Spacer(minLength: 4)
+
+                                if reply.authorId == currentUserID {
+                                    Button {
+                                        isReplyFieldFocused = false
+                                        replyToDelete = reply
+                                        showDeleteReplyConfirmation = true
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(.red)
+                                            .padding(7)
+                                            .background(Color.red.opacity(0.12))
+                                            .clipShape(Circle())
+                                    }
+                                    .disabled(isDeletingReply)
+                                }
                             }
                             .frame(
                                 maxWidth: .infinity,
@@ -833,6 +956,69 @@ struct StoryViewerView: View {
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
+    // MARK: - Delete Reply
+
+    @MainActor
+    private func deleteSelectedReply() async {
+        guard let reply = replyToDelete else { return }
+        guard reply.authorId == currentUserID else { return }
+
+        isDeletingReply = true
+        errorMessage = nil
+
+        do {
+            try await DatabaseService.shared.deleteStoryReply(
+                storyId: currentStory.id,
+                replyId: reply.id
+            )
+
+            replies.removeAll {
+                $0.id == reply.id
+            }
+
+            replyToDelete = nil
+            await onUpdated()
+
+        } catch {
+            errorMessage = "Couldn't delete your reply."
+
+            print(
+                "Story reply deletion error: \(error.localizedDescription)"
+            )
+        }
+
+        isDeletingReply = false
+    }
+
+    // MARK: - Delete Story
+
+    @MainActor
+    private func deleteCurrentStory() async {
+        guard currentStory.authorId == currentUserID else { return }
+
+        isDeletingStory = true
+        player?.pause()
+        errorMessage = nil
+
+        do {
+            try await DatabaseService.shared.deleteStory(
+                storyId: currentStory.id
+            )
+
+            await onUpdated()
+            dismiss()
+
+        } catch {
+            errorMessage = "Couldn't delete your story."
+
+            print(
+                "Story deletion error: \(error.localizedDescription)"
+            )
+        }
+
+        isDeletingStory = false
+    }
+
     // MARK: - Reply Input
 
     private var replyInput: some View {
@@ -845,6 +1031,13 @@ struct StoryViewerView: View {
                 .padding(13)
                 .background(Color.white.opacity(0.08))
                 .clipShape(Capsule())
+                .focused($isReplyFieldFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    Task {
+                        await sendReply()
+                    }
+                }
 
             Button {
                 Task {
@@ -887,6 +1080,7 @@ struct StoryViewerView: View {
             )
         } catch {
             errorMessage = "Couldn't load replies."
+
             print(
                 "Story replies loading error: \(error.localizedDescription)"
             )
@@ -904,6 +1098,7 @@ struct StoryViewerView: View {
         )
 
         guard !trimmed.isEmpty else { return }
+        guard !isSendingReply else { return }
 
         isSendingReply = true
         errorMessage = nil
@@ -930,11 +1125,14 @@ struct StoryViewerView: View {
             )
 
             replyText = ""
+            isReplyFieldFocused = false
+
             await loadReplies()
             await onUpdated()
 
         } catch {
             errorMessage = "Couldn't send your reply."
+
             print(
                 "Story reply error: \(error.localizedDescription)"
             )

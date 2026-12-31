@@ -129,13 +129,15 @@ final class DatabaseService {
                 continue
             }
 
-            // Older posts may not contain a content field.
-            // Empty captions are valid when the post has media.
             let content = data["content"] as? String ?? ""
 
             let authorId = data["authorId"] as? String
             let mediaURL = data["mediaURL"] as? String
             let mediaType = data["mediaType"] as? String
+
+            let createdAt =
+                (data["createdAt"] as? Timestamp)?.dateValue()
+                ?? Date.distantPast
 
             let hasContent = !content.trimmingCharacters(
                 in: .whitespacesAndNewlines
@@ -154,7 +156,6 @@ final class DatabaseService {
                 return true
             }()
 
-            // Ignore invalid empty documents, but keep media-only posts.
             guard hasContent || hasMedia else {
                 continue
             }
@@ -207,13 +208,96 @@ final class DatabaseService {
                 verified: false,
                 isFollowing: false,
                 mediaURL: mediaURL,
-                mediaType: mediaType
+                mediaType: mediaType,
+                createdAt: createdAt
             )
 
             result.append(post)
         }
 
         return result
+    }
+    // MARK: - Fetch Single Post
+
+    func fetchPost(postId: String) async throws -> FeedPost {
+
+        _ = try await currentUserID()
+
+        let document = try await db.collection("posts")
+            .document(postId)
+            .getDocument()
+
+        guard document.exists,
+              let data = document.data(),
+              let authorName = data["authorName"] as? String,
+              let game = data["game"] as? String else {
+
+            throw NSError(
+                domain: "Spawne",
+                code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Post not found."
+                ]
+            )
+        }
+
+        let content = data["content"] as? String ?? ""
+        let authorId = data["authorId"] as? String
+        let mediaURL = data["mediaURL"] as? String
+        let mediaType = data["mediaType"] as? String
+
+        let createdAt =
+            (data["createdAt"] as? Timestamp)?.dateValue()
+            ?? Date.distantPast
+
+        async let likesRequest = document.reference
+            .collection("likes")
+            .getDocuments()
+
+        async let commentsRequest = document.reference
+            .collection("comments")
+            .order(by: "createdAt")
+            .getDocuments()
+
+        let likesSnapshot = try await likesRequest
+        let commentsSnapshot = try await commentsRequest
+
+        let comments = commentsSnapshot.documents.compactMap {
+            commentDocument -> FeedComment? in
+
+            let commentData = commentDocument.data()
+
+            guard let text = commentData["text"] as? String else {
+                return nil
+            }
+
+            return FeedComment(
+                id: commentDocument.documentID,
+                authorName: commentData["authorName"] as? String ?? "Unknown Player",
+                text: text,
+                authorID: commentData["authorId"] as? String
+            )
+        }
+
+        return FeedPost(
+            firestoreID: document.documentID,
+            authorId: authorId,
+            author: authorName,
+            initials: String(authorName.prefix(1)).uppercased(),
+            game: game,
+            time: "Recently",
+            content: content,
+            likes: likesSnapshot.documents.count,
+            comments: comments,
+            imageSymbol: "gamecontroller.fill",
+            avatarColor: .purple,
+            gradientColors: [.purple, .blue],
+            verified: false,
+            isFollowing: false,
+            mediaURL: mediaURL,
+            mediaType: mediaType,
+            createdAt: createdAt
+        )
     }
 
     // MARK: - Stories
@@ -311,6 +395,49 @@ final class DatabaseService {
 
         return stories
     }
+    func deleteStory(storyId: String) async throws {
+        guard let userID = Auth.auth().currentUser?.uid else {
+            throw NSError(
+                domain: "DatabaseService",
+                code: 401,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "User is not authenticated."
+                ]
+            )
+        }
+
+        let storyRef = db.collection("stories").document(storyId)
+
+        let snapshot = try await storyRef.getDocument()
+
+        guard snapshot.exists else {
+            throw NSError(
+                domain: "DatabaseService",
+                code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Story not found."
+                ]
+            )
+        }
+
+        guard snapshot.data()?["authorId"] as? String == userID else {
+            throw NSError(
+                domain: "DatabaseService",
+                code: 403,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "You can only delete your own stories."
+                ]
+            )
+        }
+
+        let replies = try await storyRef.collection("replies").getDocuments()
+
+        for reply in replies.documents {
+            try await reply.reference.delete()
+        }
+
+        try await storyRef.delete()
+    }
 
     // MARK: - Add Story Reply
 
@@ -395,6 +522,22 @@ final class DatabaseService {
         }
     }
 
+    // MARK: - Delete Story Reply
+
+    func deleteStoryReply(
+        storyId: String,
+        replyId: String
+    ) async throws {
+
+        _ = try await currentUserID()
+
+        try await db.collection("stories")
+            .document(storyId)
+            .collection("replies")
+            .document(replyId)
+            .delete()
+    }
+
     // MARK: - Fetch Following User IDs
 
     func fetchFollowingUserIDs(
@@ -460,15 +603,56 @@ final class DatabaseService {
         ])
     }
 
+    // MARK: - Delete Subcollection Documents
+
+    private func deleteDocuments(
+        in collection: CollectionReference
+    ) async throws {
+
+        while true {
+
+            let snapshot = try await collection
+                .limit(to: 400)
+                .getDocuments()
+
+            guard !snapshot.documents.isEmpty else {
+                break
+            }
+
+            let batch = db.batch()
+
+            for document in snapshot.documents {
+                batch.deleteDocument(document.reference)
+            }
+
+            try await batch.commit()
+        }
+    }
+
     // MARK: - Delete Post
 
     func deletePost(postId: String) async throws {
 
         _ = try await currentUserID()
 
-        try await db.collection("posts")
-            .document(postId)
-            .delete()
+        let postReference = db.collection("posts").document(postId)
+
+        // Delete the post's subcollections first.
+        try await deleteDocuments(
+            in: postReference.collection("comments")
+        )
+
+        try await deleteDocuments(
+            in: postReference.collection("likes")
+        )
+
+        // Clean up any old bookmark documents left in Firestore.
+        try await deleteDocuments(
+            in: postReference.collection("bookmarks")
+        )
+
+        // Delete the parent post after its subcollections are empty.
+        try await postReference.delete()
     }
 
     // MARK: - Fetch Current User Likes
@@ -494,31 +678,6 @@ final class DatabaseService {
         }
 
         return likedIDs
-    }
-
-    // MARK: - Fetch Current User Bookmarks
-
-    func fetchBookmarkedPostIDs(
-        postIDs: [String]
-    ) async throws -> Set<String> {
-
-        let userId = try await currentUserID()
-        var bookmarkedIDs = Set<String>()
-
-        for postID in postIDs {
-
-            let document = try await db.collection("posts")
-                .document(postID)
-                .collection("bookmarks")
-                .document(userId)
-                .getDocument()
-
-            if document.exists {
-                bookmarkedIDs.insert(postID)
-            }
-        }
-
-        return bookmarkedIDs
     }
 
     // MARK: - Comments
@@ -565,6 +724,22 @@ final class DatabaseService {
         )
     }
 
+    // MARK: - Delete Comment
+
+    func deleteComment(
+        postId: String,
+        commentId: String
+    ) async throws {
+
+        _ = try await currentUserID()
+
+        try await db.collection("posts")
+            .document(postId)
+            .collection("comments")
+            .document(commentId)
+            .delete()
+    }
+
     // MARK: - Likes
 
     func toggleLike(
@@ -583,30 +758,6 @@ final class DatabaseService {
             try await likeRef.delete()
         } else {
             try await likeRef.setData([
-                "userId": userId,
-                "createdAt": FieldValue.serverTimestamp()
-            ])
-        }
-    }
-
-    // MARK: - Bookmarks
-
-    func toggleBookmark(
-        postId: String,
-        isBookmarked: Bool
-    ) async throws {
-
-        let userId = try await currentUserID()
-
-        let bookmarkRef = db.collection("posts")
-            .document(postId)
-            .collection("bookmarks")
-            .document(userId)
-
-        if isBookmarked {
-            try await bookmarkRef.delete()
-        } else {
-            try await bookmarkRef.setData([
                 "userId": userId,
                 "createdAt": FieldValue.serverTimestamp()
             ])

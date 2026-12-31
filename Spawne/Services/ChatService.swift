@@ -194,6 +194,96 @@ final class ChatService {
                                       forKey: inviteKey(chatID: chatId, userID: userId))
         }
     }
+    
+    // MARK: - Share Post in Chat
+
+    func sendSharedPost(
+        _ post: SharedPostPreview,
+        in chat: ChatThread,
+        from userId: String
+    ) async throws {
+
+        guard let chatId = chat.id,
+              !post.postId.isEmpty else {
+            throw URLError(.badURL)
+        }
+
+        guard AuthService.shared.currentUserId == userId,
+              chat.memberIds.contains(userId) else {
+            throw URLError(.noPermissionsToReadFile)
+        }
+
+        let now = ContinuousClock.now
+
+        if let last = lastSent[userId],
+           last.duration(to: now) < sendInterval {
+            throw SendLimit.message
+        }
+
+        guard inFlight.insert(userId).inserted else {
+            throw SendLimit.message
+        }
+
+        defer {
+            inFlight.remove(userId)
+        }
+
+        let senderName = chat.memberNames[userId] ?? "Player"
+
+        let chatReference = chats.document(chatId)
+
+        let message = ChatMessage(
+            senderId: userId,
+            senderName: senderName,
+            text: "Shared a post",
+            mediaType: nil,
+            mediaURL: nil,
+            sharedPost: post
+        )
+
+        let messageRef = chatReference
+            .collection("messages")
+            .document()
+
+        let batch = database.batch()
+
+        try batch.setData(
+            from: message,
+            forDocument: messageRef
+        )
+
+        var chatUpdate: [String: Any] = [
+            "lastMessage": "Shared a post",
+            "lastSenderId": userId,
+            "lastSenderName": senderName,
+            "lastMessageAt": FieldValue.serverTimestamp(),
+            "lastMessageId": messageRef.documentID
+        ]
+
+        for memberId in chat.otherMemberIds(for: userId) {
+
+            chatUpdate["unreadCounts.\(memberId)"] =
+                FieldValue.increment(Int64(1))
+
+            try NotificationService.shared.addMessageNotification(
+                to: memberId,
+                from: senderName,
+                text: "Shared a post",
+                chatId: chatId,
+                messageId: messageRef.documentID,
+                in: batch
+            )
+        }
+
+        batch.updateData(
+            chatUpdate,
+            forDocument: chatReference
+        )
+
+        try await batch.commit()
+
+        lastSent[userId] = .now
+    }
 
     private enum SendLimit: LocalizedError {
         case message
