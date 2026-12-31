@@ -17,7 +17,9 @@ struct ProfileView: View {
     @State private var showGuardian = false
     @State private var canHostTournaments = false
     @State private var canAdministerTournaments = false
+
     @Environment(\.scenePhase) private var scenePhase
+
     @State private var libraryGames: [DiscoverView.Game]?
     @State private var libraryError: String?
     @State private var activityStatus: PlayerActivityStatus = .offline
@@ -33,6 +35,17 @@ struct ProfileView: View {
     @State private var isSavingGuardian = false
     @State private var guardianError: String?
     @State private var guardianSaveTask: Task<Void, Never>?
+
+    // Break Reminder Settings
+    @State private var breakIntervalMinutes = 60
+    @State private var quietHoursEnabled = false
+    @State private var quietHoursStartTime = Calendar.current.date(
+        from: DateComponents(hour: 22, minute: 0)
+    ) ?? Date()
+    @State private var quietHoursEndTime = Calendar.current.date(
+        from: DateComponents(hour: 8, minute: 0)
+    ) ?? Date()
+    @State private var snoozeMinutes = 15
 
     var body: some View {
         NavigationStack {
@@ -117,16 +130,26 @@ struct ProfileView: View {
                 await loadProfile()
             }
             .task(id: scenePhase) {
-                if scenePhase == .active { await refreshStaffTools() }
+                if scenePhase == .active {
+                    await refreshStaffTools()
+                }
             }
             .task {
                 await loadProfileSettings()
             }
             .task {
                 await observeActivity()
+
                 while !Task.isCancelled {
-                    if let activityPresence { activityStatus = activityPresence.effectiveStatus }
-                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                    if let activityPresence {
+                        activityStatus = activityPresence.effectiveStatus
+                    }
+
+                    do {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch {
+                        break
+                    }
                 }
             }
             .onDisappear {
@@ -139,6 +162,21 @@ struct ProfileView: View {
                 scheduleGuardianSave()
             }
             .onChange(of: guardianEnabled) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: breakIntervalMinutes) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: quietHoursEnabled) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: quietHoursStartTime) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: quietHoursEndTime) { _, _ in
+                scheduleGuardianSave()
+            }
+            .onChange(of: snoozeMinutes) { _, _ in
                 scheduleGuardianSave()
             }
         }
@@ -171,14 +209,22 @@ struct ProfileView: View {
 
             let data = document.data() ?? [:]
 
-
-            if let savedLimit = data["dailyScreenTimeLimit"] as? Double {
-                dailyLimit = min(max(savedLimit, 1), 8)
+            if let savedLimit = data["dailyScreenTimeLimit"] as? NSNumber {
+                dailyLimit = min(max(savedLimit.doubleValue, 1), 8)
             }
 
-            if let savedGuardian = data["guardianEnabled"] as? Bool {
-                guardianEnabled = savedGuardian
-            }
+            guardianEnabled = data["guardianEnabled"] as? Bool ?? true
+
+            breakIntervalMinutes = data["breakIntervalMinutes"] as? Int ?? 60
+            quietHoursEnabled = data["quietHoursEnabled"] as? Bool ?? false
+
+            let startMinute = data["quietHoursStartMinute"] as? Int ?? 1320
+            let endMinute = data["quietHoursEndMinute"] as? Int ?? 480
+
+            quietHoursStartTime = timeDate(from: startMinute)
+            quietHoursEndTime = timeDate(from: endMinute)
+
+            snoozeMinutes = data["snoozeMinutes"] as? Int ?? 15
 
             guardianSettingsLoaded = true
 
@@ -192,28 +238,64 @@ struct ProfileView: View {
         }
     }
 
+    private func timeDate(from minute: Int) -> Date {
+        var components = DateComponents()
+        components.hour = minute / 60
+        components.minute = minute % 60
+
+        return Calendar.current.date(from: components) ?? Date()
+    }
+
+    private func minuteOfDay(from date: Date) -> Int {
+        let components = Calendar.current.dateComponents(
+            [.hour, .minute],
+            from: date
+        )
+
+        return (components.hour ?? 0) * 60 + (components.minute ?? 0)
+    }
+
+    // MARK: - Observe Activity
+
     @MainActor
     private func observeActivity() async {
         activityListener?.remove()
         activityPresence = nil
         activityStatus = .offline
         activityExpiresAt = nil
+
         let token = UUID()
         activitySession = token
+
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
-            guard !Task.isCancelled, activitySession == token else { return }
-            activityListener = Firestore.firestore().collection("users").document(uid)
+
+            guard !Task.isCancelled, activitySession == token else {
+                return
+            }
+
+            activityListener = Firestore.firestore()
+                .collection("users")
+                .document(uid)
                 .addSnapshotListener { snapshot, error in
-                    let presence = snapshot.flatMap { $0.data() }.map { PlayerPresence(profile: $0) }
+                    let presence = snapshot.flatMap { $0.data() }
+                        .map { PlayerPresence(profile: $0) }
+
                     Task { @MainActor in
-                        guard activitySession == token, AuthService.shared.currentUserId == uid else { return }
+                        guard activitySession == token,
+                              AuthService.shared.currentUserId == uid else {
+                            return
+                        }
+
                         activityPresence = error == nil ? presence : nil
                         activityStatus = activityPresence?.effectiveStatus ?? .offline
                         activityExpiresAt = activityPresence?.expiresAt
                     }
                 }
-        } catch { print("Unable to observe activity: \(error.localizedDescription)") }
+
+        } catch {
+            print("Unable to observe activity: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Schedule Guardian Save
@@ -243,7 +325,12 @@ struct ProfileView: View {
 
         await screenTime.updateSettings(
             dailyLimit: dailyLimit,
-            enabled: guardianEnabled
+            enabled: guardianEnabled,
+            breakInterval: breakIntervalMinutes,
+            quietHoursEnabled: quietHoursEnabled,
+            quietStartMinute: minuteOfDay(from: quietHoursStartTime),
+            quietEndMinute: minuteOfDay(from: quietHoursEndTime),
+            snooze: snoozeMinutes
         )
 
         if let error = screenTime.loadError {
@@ -393,7 +480,12 @@ struct ProfileView: View {
                         ) { badge in
                             Label(badge, systemImage: "medal")
                                 .font(.caption)
-                                .foregroundStyle(PT.adaptive(profile.theme.tint, light: PT.text))
+                                .foregroundStyle(
+                                    PT.adaptive(
+                                        profile.theme.tint,
+                                        light: PT.text
+                                    )
+                                )
                         }
                     }
                 }
@@ -483,7 +575,9 @@ struct ProfileView: View {
                             blue: 212/255
                         ),
                         "Activity status",
-                        activityPresence == nil ? "Checking…" : activityStatus.rawValue
+                        activityPresence == nil
+                        ? "Checking…"
+                        : activityStatus.rawValue
                     )
                 }
                 .buttonStyle(.plain)
@@ -512,7 +606,9 @@ struct ProfileView: View {
                             "gearshape",
                             Color(red: 0.30, green: 0.80, blue: 0.90),
                             staffTitle,
-                            canAdministerTournaments ? "Manage registration and brackets" : "Create and edit your tournaments"
+                            canAdministerTournaments
+                            ? "Manage registration and brackets"
+                            : "Create and edit your tournaments"
                         )
                     }
                     .buttonStyle(.plain)
@@ -523,19 +619,33 @@ struct ProfileView: View {
     }
 
     private var staffTitle: String {
-        if canHostTournaments && canAdministerTournaments { return "Host & Admin tools" }
-        return canAdministerTournaments ? "Admin tools" : "Game Host tools"
+        if canHostTournaments && canAdministerTournaments {
+            return "Host & Admin tools"
+        }
+
+        return canAdministerTournaments
+        ? "Admin tools"
+        : "Game Host tools"
     }
 
     private func refreshStaffTools() async {
         let auth = AuthService.shared
-        guard let uid = auth.currentUserId, auth.currentEmail != nil, !auth.isGuest else {
+
+        guard let uid = auth.currentUserId,
+              auth.currentEmail != nil,
+              !auth.isGuest else {
             canHostTournaments = false
             canAdministerTournaments = false
             return
         }
+
         let access = try? await auth.tournamentAccess(refresh: true)
-        guard !Task.isCancelled, auth.currentUserId == uid else { return }
+
+        guard !Task.isCancelled,
+              auth.currentUserId == uid else {
+            return
+        }
+
         canHostTournaments = access?.canHost == true
         canAdministerTournaments = access?.isAdmin == true
     }
@@ -553,7 +663,13 @@ struct ProfileView: View {
         _ subtitle: String
     ) -> some View {
         HStack(spacing: 14) {
-            PTIconTile(systemName: icon, tint: PT.adaptive(tint, light: tint.mix(with: .black, by: 0.45)))
+            PTIconTile(
+                systemName: icon,
+                tint: PT.adaptive(
+                    tint,
+                    light: tint.mix(with: .black, by: 0.45)
+                )
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -580,7 +696,6 @@ struct ProfileView: View {
     private var screenTimeGuardian: some View {
         VStack(alignment: .leading, spacing: 18) {
 
-            // Header
             HStack(spacing: 10) {
                 Image(systemName: "clock.fill")
                     .foregroundColor(PT.accent)
@@ -741,6 +856,112 @@ struct ProfileView: View {
             .tint(PT.accent)
             .disabled(!guardianSettingsLoaded)
 
+            divider
+
+            // Break Reminder Interval
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Break Reminder Interval")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(PT.text)
+
+                Text("Choose how often Spawne reminds you to take a break.")
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+
+                Picker(
+                    "Reminder interval",
+                    selection: $breakIntervalMinutes
+                ) {
+                    ForEach(
+                        [15, 30, 45, 60, 90, 120, 180],
+                        id: \.self
+                    ) { minutes in
+                        Text("\(minutes) minutes")
+                            .tag(minutes)
+                    }
+                }
+                .tint(PT.accent)
+                .disabled(!guardianEnabled || !guardianSettingsLoaded)
+            }
+
+            divider
+
+            // Quiet Hours
+            Toggle(isOn: $quietHoursEnabled) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Quiet Hours")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(PT.text)
+
+                    Text("Pause Guardian reminders during selected hours.")
+                        .font(.system(size: 11))
+                        .foregroundColor(PT.textSecondary)
+                }
+            }
+            .tint(PT.accent)
+            .disabled(!guardianEnabled || !guardianSettingsLoaded)
+
+            if quietHoursEnabled {
+                VStack(alignment: .leading, spacing: 12) {
+                    DatePicker(
+                        "Start time",
+                        selection: $quietHoursStartTime,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .tint(PT.accent)
+
+                    DatePicker(
+                        "End time",
+                        selection: $quietHoursEndTime,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .tint(PT.accent)
+                }
+                .font(.system(size: 12))
+                .foregroundColor(PT.text)
+                .disabled(!guardianEnabled || !guardianSettingsLoaded)
+            }
+
+            divider
+
+            // Snooze Duration
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Snooze Duration")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(PT.text)
+
+                Picker(
+                    "Snooze duration",
+                    selection: $snoozeMinutes
+                ) {
+                    ForEach(
+                        [5, 10, 15, 20, 30, 45, 60],
+                        id: \.self
+                    ) { minutes in
+                        Text("\(minutes) minutes")
+                            .tag(minutes)
+                    }
+                }
+                .tint(PT.accent)
+                .disabled(!guardianEnabled || !guardianSettingsLoaded)
+            }
+
+            // Wellness Reward
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "heart.fill")
+                    .foregroundColor(PT.accent)
+
+                Text("Earn 20 SP once per day when you confirm that you took a healthy break after a reminder.")
+                    .font(.system(size: 11))
+                    .foregroundColor(PT.textSecondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                PT.accent.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
+
             if let guardianError {
                 HStack(spacing: 7) {
                     Image(systemName: "exclamationmark.circle.fill")
@@ -761,7 +982,6 @@ struct ProfileView: View {
                 .foregroundColor(.red)
             }
 
-            // Explanation
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "info.circle.fill")
                     .foregroundColor(PT.accent)
@@ -785,7 +1005,8 @@ struct ProfileView: View {
             return "Open library to retry"
         }
 
-        guard let count = libraryGames?.filter({ $0.collection == "library" }).count else {
+        guard let count = libraryGames?
+            .filter({ $0.collection == "library" }).count else {
             return "Loading library…"
         }
 
@@ -796,26 +1017,40 @@ struct ProfileView: View {
 
     private func observeLibrary() async {
         libraryError = nil
+
         do {
             let uid = try await AuthService.shared.signInIfNeeded()
             try Task.checkCancellation()
-            let (updates, continuation) = AsyncThrowingStream<[DiscoverView.Game], Error>
+
+            let (updates, continuation) =
+                AsyncThrowingStream<[DiscoverView.Game], Error>
                 .makeStream(bufferingPolicy: .bufferingNewest(1))
-            let listener = DiscoverView.Game.libraryQuery(for: uid).addSnapshotListener { snapshot, error in
-                if let error {
-                    continuation.finish(throwing: error)
-                } else if let snapshot {
-                    continuation.yield(DiscoverView.Game.fromLibrarySnapshot(snapshot))
+
+            let listener = DiscoverView.Game.libraryQuery(for: uid)
+                .addSnapshotListener { snapshot, error in
+                    if let error {
+                        continuation.finish(throwing: error)
+                    } else if let snapshot {
+                        continuation.yield(
+                            DiscoverView.Game.fromLibrarySnapshot(snapshot)
+                        )
+                    }
                 }
-            }
+
             defer { listener.remove() }
 
             for try await games in updates {
-                guard !Task.isCancelled, AuthService.shared.currentUserId == uid else { return }
+                guard !Task.isCancelled,
+                      AuthService.shared.currentUserId == uid else {
+                    return
+                }
+
                 libraryGames = games
             }
+
         } catch {
             guard !Task.isCancelled else { return }
+
             libraryGames = nil
             libraryError = error.localizedDescription
         }
@@ -823,19 +1058,37 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var wishlist: some View {
-        if let games = libraryGames?.filter({ $0.collection == "wishlist" }), let first = games.first {
+        if let games = libraryGames?
+            .filter({ $0.collection == "wishlist" }),
+           let first = games.first {
+
             NavigationLink {
                 DiscoverView(showWishlist: true)
             } label: {
                 HStack(spacing: 12) {
-                    PTIconTile(systemName: "bookmark.heart", tint: PT.accent)
+                    PTIconTile(
+                        systemName: "bookmark.heart",
+                        tint: PT.accent
+                    )
+
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("My wishlist").font(.headline).foregroundStyle(PT.text)
-                        Text(games.count == 1 ? first.name : "\(games.count) saved games")
-                            .font(.subheadline).foregroundStyle(PT.textSecondary)
+                        Text("My wishlist")
+                            .font(.headline)
+                            .foregroundStyle(PT.text)
+
+                        Text(
+                            games.count == 1
+                            ? first.name
+                            : "\(games.count) saved games"
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(PT.textSecondary)
                     }
+
                     Spacer()
-                    Image(systemName: "chevron.right").foregroundStyle(PT.textSecondary)
+
+                    Image(systemName: "chevron.right")
+                        .foregroundStyle(PT.textSecondary)
                 }
                 .padding(16)
                 .ptCard()
