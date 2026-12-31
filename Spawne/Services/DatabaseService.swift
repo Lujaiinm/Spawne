@@ -169,8 +169,11 @@ final class DatabaseService {
                 .order(by: "createdAt")
                 .getDocuments()
 
+            async let avatarRequest = fetchAvatarURL(for: authorId)
+
             let likesSnapshot = try await likesRequest
             let commentsSnapshot = try await commentsRequest
+            let avatarURL = await avatarRequest
 
             let comments = commentsSnapshot.documents.compactMap {
                 commentDocument -> FeedComment? in
@@ -195,6 +198,7 @@ final class DatabaseService {
             let post = FeedPost(
                 firestoreID: document.documentID,
                 authorId: authorId,
+                avatarURL: avatarURL,
                 author: authorName,
                 initials: String(authorName.prefix(1)).uppercased(),
                 game: game,
@@ -217,6 +221,23 @@ final class DatabaseService {
 
         return result
     }
+    private func fetchAvatarURL(for authorID: String?) async -> String? {
+        guard let authorID, !authorID.isEmpty else { return nil }
+
+        do {
+            let snapshot = try await db.collection("playerProfilePhotos")
+                .document(authorID)
+                .getDocument()
+
+            return CloudinaryService.imageURL(
+                snapshot.data()?["avatarURL"] as? String
+            )?.absoluteString
+        } catch {
+            // A missing profile photo should never prevent the post from loading.
+            return nil
+        }
+    }
+
     // MARK: - Fetch Single Post
 
     func fetchPost(postId: String) async throws -> FeedPost {
@@ -633,25 +654,38 @@ final class DatabaseService {
 
     func deletePost(postId: String) async throws {
 
-        _ = try await currentUserID()
+        let userId = try await currentUserID()
 
         let postReference = db.collection("posts").document(postId)
 
-        // Delete the post's subcollections first.
-        try await deleteDocuments(
-            in: postReference.collection("comments")
-        )
+        // Confirm that the post exists.
+        let snapshot = try await postReference.getDocument()
 
-        try await deleteDocuments(
-            in: postReference.collection("likes")
-        )
+        guard snapshot.exists,
+              let data = snapshot.data() else {
+            throw NSError(
+                domain: "DatabaseService",
+                code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Post not found."
+                ]
+            )
+        }
 
-        // Clean up any old bookmark documents left in Firestore.
-        try await deleteDocuments(
-            in: postReference.collection("bookmarks")
-        )
+        // Only the original author can delete the post.
+        guard data["authorId"] as? String == userId else {
+            throw NSError(
+                domain: "DatabaseService",
+                code: 403,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "You can only delete your own posts."
+                ]
+            )
+        }
 
-        // Delete the parent post after its subcollections are empty.
+        // Delete only the parent post.
+        // Firestore does not automatically delete its subcollections.
         try await postReference.delete()
     }
 

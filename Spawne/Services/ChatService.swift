@@ -196,15 +196,13 @@ final class ChatService {
     }
     
     // MARK: - Share Post in Chat
-
     func sendSharedPost(
         _ post: SharedPostPreview,
         in chat: ChatThread,
-        from userId: String
+        from userId: String,
+        comment: String = ""
     ) async throws {
-
-        guard let chatId = chat.id,
-              !post.postId.isEmpty else {
+        guard let chatId = chat.id, !post.postId.isEmpty else {
             throw URLError(.badURL)
         }
 
@@ -224,36 +222,35 @@ final class ChatService {
             throw SendLimit.message
         }
 
-        defer {
-            inFlight.remove(userId)
-        }
+        defer { inFlight.remove(userId) }
 
         let senderName = chat.memberNames[userId] ?? "Player"
-
         let chatReference = chats.document(chatId)
+
+        let trimmedComment = comment.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let messageText = trimmedComment.isEmpty
+            ? "Shared a post"
+            : trimmedComment
 
         let message = ChatMessage(
             senderId: userId,
             senderName: senderName,
-            text: "Shared a post",
+            text: messageText,
             mediaType: nil,
             mediaURL: nil,
             sharedPost: post
         )
 
-        let messageRef = chatReference
-            .collection("messages")
-            .document()
-
+        let messageRef = chatReference.collection("messages").document()
         let batch = database.batch()
 
-        try batch.setData(
-            from: message,
-            forDocument: messageRef
-        )
+        try batch.setData(from: message, forDocument: messageRef)
 
         var chatUpdate: [String: Any] = [
-            "lastMessage": "Shared a post",
+            "lastMessage": messageText,
             "lastSenderId": userId,
             "lastSenderName": senderName,
             "lastMessageAt": FieldValue.serverTimestamp(),
@@ -261,27 +258,21 @@ final class ChatService {
         ]
 
         for memberId in chat.otherMemberIds(for: userId) {
-
-            chatUpdate["unreadCounts.\(memberId)"] =
-                FieldValue.increment(Int64(1))
+            chatUpdate["unreadCounts.\(memberId)"] = FieldValue.increment(Int64(1))
 
             try NotificationService.shared.addMessageNotification(
                 to: memberId,
                 from: senderName,
-                text: "Shared a post",
+                text: messageText,
                 chatId: chatId,
                 messageId: messageRef.documentID,
                 in: batch
             )
         }
 
-        batch.updateData(
-            chatUpdate,
-            forDocument: chatReference
-        )
+        batch.updateData(chatUpdate, forDocument: chatReference)
 
         try await batch.commit()
-
         lastSent[userId] = .now
     }
 

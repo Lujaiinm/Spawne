@@ -1,6 +1,7 @@
 
 import SwiftUI
 import AVKit
+import UIKit
 
 // MARK: - Feed Comment Model
 
@@ -56,6 +57,7 @@ struct HomeFeedView: View {
     // Game filter
     @State private var showGameFilters = false
     @State private var selectedGames: Set<String> = []
+    @State private var selectedContentType = "All"
 
     @State private var likeCounts: [UUID: Int] = [:]
     @State private var processingLikePostIDs: Set<UUID> = []
@@ -103,7 +105,21 @@ struct HomeFeedView: View {
                     $0.caseInsensitiveCompare(post.game) == .orderedSame
                 }
 
-            return matchesSearch && matchesFollowing && matchesGame
+            let normalizedMediaType = (post.mediaType ?? "").lowercased()
+            let matchesContentType: Bool
+
+            switch selectedContentType {
+            case "Photos":
+                matchesContentType = normalizedMediaType == "image"
+            case "Videos":
+                matchesContentType = normalizedMediaType == "video"
+            case "Text":
+                matchesContentType = normalizedMediaType.isEmpty
+            default:
+                matchesContentType = true
+            }
+
+            return matchesSearch && matchesFollowing && matchesGame && matchesContentType
         }
 
         switch selectedFilter {
@@ -119,9 +135,42 @@ struct HomeFeedView: View {
                 (likeCounts[$1.id] ?? $1.likes)
             }
 
+        case "For You":
+            return filtered.sorted { first, second in
+                let firstScore = recommendationScore(for: first)
+                let secondScore = recommendationScore(for: second)
+
+                if firstScore == secondScore {
+                    return first.createdAt > second.createdAt
+                }
+
+                return firstScore > secondScore
+            }
+
         default:
-            return filtered
+            return filtered.sorted { $0.createdAt > $1.createdAt }
         }
+    }
+
+    // A lightweight feed ranking based only on data already available locally.
+    // It does not hide posts; it only changes their order in the For You feed.
+    private func recommendationScore(for post: FeedPost) -> Double {
+        let likes = likeCounts[post.id] ?? post.likes
+        let comments = post.comments.count
+        let isFromFollowedPlayer = post.authorId.map {
+            followingUserIDs.contains($0)
+        } ?? false
+
+        let ageInHours = max(
+            0,
+            Date().timeIntervalSince(post.createdAt) / 3_600
+        )
+        let freshnessScore = max(0, 24 - ageInHours) / 24 * 4
+        let engagementScore = min(Double(likes), 50) * 0.12
+            + min(Double(comments), 20) * 0.2
+        let followingScore = isFromFollowedPlayer ? 3.0 : 0.0
+
+        return freshnessScore + engagementScore + followingScore
     }
 
     private var availableGames: [String] {
@@ -239,7 +288,7 @@ struct HomeFeedView: View {
             }
 
             .sheet(isPresented: $showCreatePost) {
-                CreatePostView { content, game, mediaURL, mediaType in
+                CreatePostView(availableGames: availableGames) { content, game, mediaURL, mediaType in
                     await publishPost(
                         content: content,
                         game: game,
@@ -275,7 +324,8 @@ struct HomeFeedView: View {
             .sheet(isPresented: $showGameFilters) {
                 GameFilterSheet(
                     games: availableGames,
-                    selectedGames: $selectedGames
+                    selectedGames: $selectedGames,
+                    selectedContentType: $selectedContentType
                 )
             }
 
@@ -342,9 +392,10 @@ struct HomeFeedView: View {
                 )
             }
 
-            .alert(
+            .confirmationDialog(
                 "Delete Post?",
-                isPresented: $showDeleteConfirmation
+                isPresented: $showDeleteConfirmation,
+                titleVisibility: .visible
             ) {
                 Button("Delete", role: .destructive) {
                     Task {
@@ -554,11 +605,13 @@ struct HomeFeedView: View {
                 postId: firestoreID
             )
 
+            // Remove the deleted post locally instead of reloading the entire feed.
+            // This keeps the current ScrollView position unchanged.
+            posts.removeAll { $0.id == post.id }
             likedPosts.remove(post.id)
             likeCounts.removeValue(forKey: post.id)
 
             postToDelete = nil
-            await loadPosts()
 
         } catch {
             feedError = "Couldn't delete your post."
@@ -1099,8 +1152,9 @@ struct HomeFeedView: View {
                 }
             }
 
-            if !selectedGames.isEmpty {
+            if !selectedGames.isEmpty || selectedContentType != "All" {
                 HStack(spacing: 6) {
+                    if !selectedGames.isEmpty {
                     Text("Games:")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(PT.textSecondary)
@@ -1117,6 +1171,20 @@ struct HomeFeedView: View {
                             .foregroundColor(PT.textSecondary)
                     }
                     .buttonStyle(.plain)
+                    }
+                    if selectedContentType != "All" {
+                        Text(selectedContentType)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(mint)
+                        Button {
+                            selectedContentType = "All"
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(PT.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
@@ -1155,14 +1223,21 @@ struct HomeFeedView: View {
                     name: post.author
                 ) {
                     HStack(spacing: 10) {
-                        Circle()
-                            .fill(post.avatarColor.opacity(0.25))
-                            .frame(width: 43, height: 43)
-                            .overlay {
-                                Text(post.initials)
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundColor(PT.text)
-                            }
+                        ProfilePhoto(url: post.avatarURL) {
+                            Circle()
+                                .fill(post.avatarColor.opacity(0.25))
+                                .overlay {
+                                    Text(post.initials)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(PT.text)
+                                }
+                        }
+                        .frame(width: 43, height: 43)
+                        .clipShape(Circle())
+                        .overlay {
+                            Circle()
+                                .stroke(PT.text.opacity(0.10), lineWidth: 1)
+                        }
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
@@ -1177,9 +1252,22 @@ struct HomeFeedView: View {
                                 }
                             }
 
-                            Text("\(post.game) · \(post.time)")
-                                .font(.system(size: 10))
-                                .foregroundColor(PT.textSecondary)
+                            HStack(spacing: 6) {
+                                Text(post.game)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(mint)
+
+                                Text("·")
+                                    .foregroundColor(PT.textSecondary.opacity(0.7))
+
+                                Image(systemName: "clock")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundColor(PT.textSecondary)
+
+                                Text(post.displayTime)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundColor(PT.textSecondary)
+                            }
                         }
                     }
                     .contentShape(Rectangle())
@@ -1223,22 +1311,24 @@ struct HomeFeedView: View {
 
             postMedia(post)
 
-            HStack(spacing: 5) {
-                Image(systemName: "heart.fill")
-                    .foregroundColor(.pink)
+            HStack(spacing: 14) {
+                Label("\(likeCounts[post.id] ?? post.likes)", systemImage: "heart.fill")
+                    .foregroundColor(.pink.opacity(0.9))
 
-                Text("\(likeCounts[post.id] ?? post.likes) likes")
-                    .foregroundColor(PT.textSecondary)
-
-                Text("·")
-                    .foregroundColor(PT.textSecondary)
-
-                Text("\(post.comments.count) comments")
+                Label("\(post.comments.count)", systemImage: "bubble.right")
                     .foregroundColor(PT.textSecondary)
 
                 Spacer()
+
+                if post.mediaType == "video" {
+                    Label("Video", systemImage: "play.rectangle.fill")
+                        .foregroundColor(mint)
+                } else if post.mediaType == "image" {
+                    Label("Photo", systemImage: "photo")
+                        .foregroundColor(mint)
+                }
             }
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: 10, weight: .semibold))
 
             Divider()
                 .overlay(PT.text.opacity(0.08))
@@ -1292,8 +1382,9 @@ struct HomeFeedView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
-                .stroke(PT.text.opacity(0.06), lineWidth: 1)
+                .stroke(PT.text.opacity(0.07), lineWidth: 1)
         }
+        .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: 5)
     }
 
     // MARK: - Post Media
@@ -1331,6 +1422,7 @@ struct HomeFeedView: View {
 
             } else if post.mediaType == "video" {
                 FeedVideoPlayer(url: url)
+                    .id(post.id)
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 15))
 
@@ -1452,9 +1544,11 @@ struct SharePostSheet: View {
     @State private var players: [ChatMember] = []
     @State private var currentUserID: String?
     @State private var searchText = ""
+    @State private var commentText = ""
     @State private var isLoading = true
     @State private var sendingPlayerID: String?
     @State private var errorMessage: String?
+    @State private var showSuccessAlert = false
 
     private var filteredPlayers: [ChatMember] {
         let query = searchText.trimmingCharacters(
@@ -1483,11 +1577,24 @@ struct SharePostSheet: View {
                             .font(.system(size: 20, weight: .bold))
                             .foregroundColor(PT.text)
 
-                        Text("Choose someone to send this post to.")
+                        Text("Add a message and choose someone to send this post to.")
                             .font(.system(size: 12))
                             .foregroundColor(PT.textSecondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+
+                    TextField(
+                        "Write a message (optional)...",
+                        text: $commentText,
+                        axis: .vertical
+                    )
+                    .lineLimit(2...4)
+                    .padding(13)
+                    .background(PT.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .foregroundColor(PT.text)
+                    .tint(PT.highlight)
+                    .disabled(sendingPlayerID != nil)
 
                     HStack(spacing: 10) {
                         Image(systemName: "magnifyingglass")
@@ -1539,9 +1646,7 @@ struct SharePostSheet: View {
                                 } label: {
                                     HStack(spacing: 12) {
                                         Circle()
-                                            .fill(
-                                                PT.accent.opacity(0.25)
-                                            )
+                                            .fill(PT.accent.opacity(0.25))
                                             .frame(width: 43, height: 43)
                                             .overlay {
                                                 Text(
@@ -1615,6 +1720,13 @@ struct SharePostSheet: View {
             .task {
                 await loadPlayers()
             }
+            .alert("Post shared successfully!", isPresented: $showSuccessAlert) {
+                Button("OK") {
+                    dismiss()
+                }
+            } message: {
+                Text("Your post has been sent.")
+            }
         }
     }
 
@@ -1672,10 +1784,14 @@ struct SharePostSheet: View {
             try await ChatService.shared.sendSharedPost(
                 preview,
                 in: chat,
-                from: uid
+                from: uid,
+                comment: commentText.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
             )
 
-            dismiss()
+            sendingPlayerID = nil
+            showSuccessAlert = true
 
         } catch {
             errorMessage = "Couldn't share this post. Please try again."
@@ -1683,9 +1799,9 @@ struct SharePostSheet: View {
             print(
                 "Error sharing post: \(error.localizedDescription)"
             )
-        }
 
-        sendingPlayerID = nil
+            sendingPlayerID = nil
+        }
     }
 }
 
@@ -1695,6 +1811,7 @@ struct GameFilterSheet: View {
 
     let games: [String]
     @Binding var selectedGames: Set<String>
+    @Binding var selectedContentType: String
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1709,16 +1826,49 @@ struct GameFilterSheet: View {
 
                 VStack(alignment: .leading, spacing: 15) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("Filter by game")
+                        Text("Customize your feed")
                             .font(.system(size: 21, weight: .bold))
                             .foregroundColor(PT.text)
 
-                        Text("Choose one or more games to customize your feed.")
+                        Text("Filter posts by content type and game.")
                             .font(.system(size: 12))
                             .foregroundColor(PT.textSecondary)
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 15)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Content type")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(PT.text)
+                            .padding(.horizontal, 18)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(["All", "Photos", "Videos", "Text"], id: \.self) { type in
+                                    Button {
+                                        selectedContentType = type
+                                    } label: {
+                                        Text(type)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(selectedContentType == type ? .white : PT.textSecondary)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                Capsule().fill(selectedContentType == type ? mint : cardColor)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                        }
+                    }
+
+                    Text("Games")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(PT.text)
+                        .padding(.horizontal, 18)
 
                     if games.isEmpty {
                         Text("No games available yet.")
@@ -1769,6 +1919,7 @@ struct GameFilterSheet: View {
                     HStack(spacing: 12) {
                         Button("Clear all") {
                             selectedGames.removeAll()
+                            selectedContentType = "All"
                         }
                         .foregroundColor(PT.textSecondary)
                         .frame(maxWidth: .infinity)
@@ -1942,6 +2093,7 @@ struct FeedPost: Identifiable {
     let id: UUID
     var firestoreID: String?
     var authorId: String?
+    var avatarURL: String?
 
     let author: String
     let initials: String
@@ -1960,10 +2112,19 @@ struct FeedPost: Identifiable {
     let mediaType: String?
     let createdAt: Date
 
+    var displayTime: String {
+        guard createdAt.timeIntervalSince1970 > 0 else {
+            return time
+        }
+
+        return createdAt.shortTimeAgo
+    }
+
     init(
         id: UUID = UUID(),
         firestoreID: String? = nil,
         authorId: String? = nil,
+        avatarURL: String? = nil,
         author: String,
         initials: String,
         game: String,
@@ -1983,6 +2144,7 @@ struct FeedPost: Identifiable {
         self.id = id
         self.firestoreID = firestoreID
         self.authorId = authorId
+        self.avatarURL = avatarURL
         self.author = author
         self.initials = initials
         self.game = game
@@ -2313,22 +2475,202 @@ struct CommentsSheet: View {
         .preferredColorScheme(.dark)
 }
 
+// MARK: - AVPlayer Layer View
+
+private final class FeedPlayerLayerUIView: UIView {
+    override class var layerClass: AnyClass {
+        AVPlayerLayer.self
+    }
+
+    var playerLayer: AVPlayerLayer {
+        layer as! AVPlayerLayer
+    }
+}
+
+private struct FeedPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> FeedPlayerLayerUIView {
+        let view = FeedPlayerLayerUIView()
+        view.backgroundColor = .black
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateUIView(
+        _ uiView: FeedPlayerLayerUIView,
+        context: Context
+    ) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+// MARK: - Feed Video Playback Coordinator
+
+@MainActor
+private enum FeedVideoPlaybackCoordinator {
+    private(set) static var activePlayer: AVPlayer?
+
+    static func activate(_ player: AVPlayer) {
+        if let current = activePlayer, current !== player {
+            current.pause()
+        }
+
+        activePlayer = player
+    }
+
+    static func deactivate(_ player: AVPlayer) {
+        player.pause()
+
+        // Do not clear a newer player's ownership when an older view disappears.
+        if activePlayer === player {
+            activePlayer = nil
+        }
+    }
+}
+
 // MARK: - Feed Video Player
 
 private struct FeedVideoPlayer: View {
     let url: URL
 
     @State private var player: AVPlayer
+    @State private var isMuted = true
+    @State private var isPlaying = true
+    @State private var isSeeking = false
+    @State private var seekValue: Double = 0
 
     init(url: URL) {
         self.url = url
-        _player = State(initialValue: AVPlayer(url: url))
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 5
+        _player = State(initialValue: AVPlayer(playerItem: item))
     }
 
     var body: some View {
-        VideoPlayer(player: player)
-            .onDisappear {
-                player.pause()
+        ZStack(alignment: .bottom) {
+            FeedPlayerLayerView(player: player)
+                .background(Color.black)
+
+            // Keep playback control above the video layer and separate from the seek controls.
+            Button {
+                togglePlayback()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 54, height: 54)
+                    .background(.black.opacity(0.68), in: Circle())
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "Pause video" : "Play video")
+            .zIndex(2)
+
+            VStack(spacing: 5) {
+                HStack {
+                    Spacer()
+                    Button {
+                        isMuted.toggle()
+                        player.isMuted = isMuted
+                    } label: {
+                        Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 27, height: 27)
+                            .background(.black.opacity(0.65), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isMuted ? "Unmute video" : "Mute video")
+                }
+
+                Spacer(minLength: 0)
+
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    let duration = player.currentItem?.duration.seconds ?? 0
+                    let current = player.currentTime().seconds
+                    let safeDuration = duration.isFinite && duration > 0 ? duration : 0
+                    let safeCurrent = current.isFinite && current >= 0 ? current : 0
+
+                    VStack(spacing: 1) {
+                        Slider(
+                            value: Binding(
+                                get: {
+                                    isSeeking
+                                        ? seekValue
+                                        : min(safeCurrent, max(safeDuration, 0.1))
+                                },
+                                set: { seekValue = $0 }
+                            ),
+                            in: 0...max(safeDuration, 0.1),
+                            onEditingChanged: { editing in
+                                isSeeking = editing
+                                if !editing {
+                                    let target = CMTime(
+                                        seconds: seekValue,
+                                        preferredTimescale: 600
+                                    )
+                                    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                                }
+                            }
+                        )
+                        .tint(Color(red: 0, green: 0.96, blue: 0.83))
+                        .controlSize(.mini)
+                        .frame(height: 13)
+
+                        HStack {
+                            Text(timeLabel(isSeeking ? seekValue : safeCurrent))
+                            Spacer()
+                            Text(timeLabel(safeDuration))
+                        }
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.95))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.58))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+            }
+            .padding(7)
+        }
+        .onAppear {
+            player.isMuted = isMuted
+            FeedVideoPlaybackCoordinator.activate(player)
+            player.play()
+            isPlaying = true
+        }
+        .onDisappear {
+            FeedVideoPlaybackCoordinator.deactivate(player)
+        }
+        .onChange(of: url) { _, newURL in
+            let item = AVPlayerItem(url: newURL)
+            item.preferredForwardBufferDuration = 5
+            player.replaceCurrentItem(with: item)
+            player.isMuted = isMuted
+            FeedVideoPlaybackCoordinator.activate(player)
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func togglePlayback() {
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            FeedVideoPlaybackCoordinator.activate(player)
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func timeLabel(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds)
+        return "\(total / 60):\(String(format: "%02d", total % 60))"
     }
 }

@@ -6,11 +6,13 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct CreatePostView: View {
+    let availableGames: [String]
     let onPost: (String, String, String?, String?) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var postText = ""
+    @State private var selectedGame = ""
     @State private var isPosting = false
     @State private var errorMessage: String?
 
@@ -134,6 +136,66 @@ struct CreatePostView: View {
                                 .font(.caption2)
                                 .foregroundColor(PT.textSecondary)
                         }
+                    }
+
+                    // MARK: Game
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Game")
+                                .font(.headline)
+                                .foregroundColor(PT.text)
+
+                            Spacer()
+
+                            Text("Optional")
+                                .font(.caption)
+                                .foregroundColor(mintColor)
+                        }
+
+                        TextField("Enter a game or leave blank for General", text: $selectedGame)
+                            .textInputAutocapitalization(.words)
+                            .autocorrectionDisabled()
+                            .padding(14)
+                            .foregroundColor(PT.text)
+                            .background(PT.text.opacity(0.06))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        if !availableGames.isEmpty {
+                            Text("Recently used games")
+                                .font(.caption)
+                                .foregroundColor(PT.textSecondary)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(availableGames, id: \.self) { game in
+                                        Button {
+                                            selectedGame = game
+                                        } label: {
+                                            Text(game)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(
+                                                    selectedGame.caseInsensitiveCompare(game) == .orderedSame
+                                                        ? .white : mintColor
+                                                )
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 8)
+                                                .background {
+                                                    Capsule().fill(
+                                                        selectedGame.caseInsensitiveCompare(game) == .orderedSame
+                                                            ? purpleColor : PT.text.opacity(0.07)
+                                                    )
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("Add a game to help others discover relevant posts.")
+                            .font(.caption2)
+                            .foregroundColor(PT.textSecondary)
                     }
 
                     // MARK: Media Options
@@ -677,9 +739,13 @@ struct CreatePostView: View {
                 uploadedType = "video"
             }
 
+            let game = selectedGame.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
+
             let success = await onPost(
                 trimmedText,
-                "Gaming",
+                game.isEmpty ? "General" : game,
                 uploadedURL,
                 uploadedType
             )
@@ -764,7 +830,26 @@ struct VideoTransferable: Transferable {
 // MARK: - Preview
 
 #Preview {
-    CreatePostView { _, _, _, _ in
-        true
+    HomeFeedView()
+        .preferredColorScheme(.dark)
+}
+
+// MARK: - Feed Video Player
+
+private struct FeedVideoPlayer: View {
+    let url: URL
+
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onDisappear {
+                player.pause()
+            }
     }
 }
