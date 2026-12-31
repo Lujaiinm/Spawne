@@ -1,3 +1,4 @@
+
 import SwiftUI
 import AVKit
 
@@ -24,11 +25,17 @@ struct FeedComment: Identifiable {
 
 struct HomeFeedView: View {
 
+    @Binding var requestedPostID: String?
+
+    init(requestedPostID: Binding<String?> = .constant(nil)) {
+        self._requestedPostID = requestedPostID
+    
+    }
+
     @State private var showCreatePost = false
     @State private var selectedFilter = "For You"
     @State private var searchText = ""
     @State private var likedPosts: Set<UUID> = []
-    @State private var savedPosts: Set<UUID> = []
     @State private var selectedPostID: SelectedPost?
     @State private var posts = FeedPost.samples
     @State private var isLoading = false
@@ -58,16 +65,21 @@ struct HomeFeedView: View {
     @State private var selectedStory: FeedStory?
     @State private var storyError: String?
 
-    // Follows the equipped reward theme (Sprint 4 global theme fix).
+    // Shared posts
+    @State private var postToShare: FeedPost?
+    @State private var sharedPostToOpen: FeedPost?
+    @State private var sharedPostOpenError: String?
+
     private var purple: Color { PT.accent }
     private var mint: Color { PT.highlight }
     private var background: Color { PT.bg }
     private var cardColor: Color { PT.card }
 
-    // MARK: - Filtering
+    // MARK: - Filtering and Sorting
 
     private var filteredPosts: [FeedPost] {
-        posts.filter { post in
+
+        let filtered = posts.filter { post in
 
             let trimmedSearch = searchText.trimmingCharacters(
                 in: .whitespacesAndNewlines
@@ -92,6 +104,23 @@ struct HomeFeedView: View {
                 }
 
             return matchesSearch && matchesFollowing && matchesGame
+        }
+
+        switch selectedFilter {
+
+        case "Latest":
+            return filtered.sorted {
+                $0.createdAt > $1.createdAt
+            }
+
+        case "Most Liked":
+            return filtered.sorted {
+                (likeCounts[$0.id] ?? $0.likes) >
+                (likeCounts[$1.id] ?? $1.likes)
+            }
+
+        default:
+            return filtered
         }
     }
 
@@ -185,13 +214,30 @@ struct HomeFeedView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+
+            .onChange(of: requestedPostID) { _, newValue in
+                guard let postId = newValue,
+                      !postId.isEmpty else {
+                    return
+                }
+
+                requestedPostID = nil
+
+                Task {
+                    await openSharedPost(postId)
+                }
+            }
+
             .task {
                 await loadPosts()
             }
-            .task { await watchTournamentCard() }
+            .task {
+                await watchTournamentCard()
+            }
             .refreshable {
                 await loadPosts()
             }
+
             .sheet(isPresented: $showCreatePost) {
                 CreatePostView { content, game, mediaURL, mediaType in
                     await publishPost(
@@ -202,41 +248,101 @@ struct HomeFeedView: View {
                     )
                 }
             }
+
             .sheet(item: $selectedPostID) { selected in
                 if let index = posts.firstIndex(where: {
                     $0.id == selected.id
                 }) {
-                    CommentsSheet(post: posts[index]) { newComment in
-                        await addComment(newComment, to: posts[index])
-                    }
+                    CommentsSheet(
+                        post: posts[index],
+                        currentUserID: currentUserID ?? "",
+                        onAdd: { newComment in
+                            await addComment(newComment, to: posts[index])
+                        },
+                        onDelete: { comment in
+                            await deleteComment(comment, from: posts[index])
+                        }
+                    )
                 }
             }
+
             .sheet(item: $editingPost) { post in
                 EditPostSheet(post: post) { newContent in
                     await updatePost(newContent, for: post)
                 }
             }
+
             .sheet(isPresented: $showGameFilters) {
                 GameFilterSheet(
                     games: availableGames,
                     selectedGames: $selectedGames
                 )
             }
+
             .sheet(isPresented: $showCreateStory) {
-            CreateStoryView {
-                await loadStories()
+                CreateStoryView {
+                    await loadStories()
+                }
             }
-        }
-        .sheet(item: $selectedStory) { story in
-            StoryViewerView(
-                stories: stories,
-                initialStory: story,
-                currentUserID: currentUserID ?? ""
+
+            .sheet(item: $selectedStory) { story in
+                StoryViewerView(
+                    stories: stories,
+                    initialStory: story,
+                    currentUserID: currentUserID ?? ""
+                ) {
+                    await loadStories()
+                }
+            }
+
+            // Share post with another Spawne player
+            .sheet(item: $postToShare) { post in
+                SharePostSheet(post: post)
+            }
+
+            // Open the original shared post
+            .sheet(item: $sharedPostToOpen) { post in
+                NavigationStack {
+                    ScrollView {
+                        postCard(post)
+                            .padding(18)
+                    }
+                    .background(background.ignoresSafeArea())
+                    .navigationTitle("Shared Post")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") {
+                                sharedPostToOpen = nil
+                            }
+                            .foregroundColor(mint)
+                        }
+                    }
+                }
+            }
+
+            .alert(
+                "Post Unavailable",
+                isPresented: Binding(
+                    get: { sharedPostOpenError != nil },
+                    set: {
+                        if !$0 {
+                            sharedPostOpenError = nil
+                        }
+                    }
+                )
             ) {
-                await loadStories()
+                Button("OK", role: .cancel) {
+                    sharedPostOpenError = nil
+                }
+            } message: {
+                Text(
+                    sharedPostOpenError ??
+                    "This post is no longer available."
+                )
             }
-        }
-        .alert(
+
+            .alert(
                 "Delete Post?",
                 isPresented: $showDeleteConfirmation
             ) {
@@ -297,12 +403,13 @@ struct HomeFeedView: View {
             posts = fetchedPosts
 
             likeCounts = Dictionary(
-                uniqueKeysWithValues: fetchedPosts.map { ($0.id, $0.likes) }
+                uniqueKeysWithValues: fetchedPosts.map {
+                    ($0.id, $0.likes)
+                }
             )
 
             await loadStories()
 
-            // Load the accounts followed by the current user
             do {
                 followingUserIDs = try await DatabaseService.shared
                     .fetchFollowingUserIDs(userID: userID)
@@ -321,25 +428,13 @@ struct HomeFeedView: View {
             let likedIDs = try await DatabaseService.shared
                 .fetchLikedPostIDs(postIDs: postIDs)
 
-            let bookmarkedIDs = try await DatabaseService.shared
-                .fetchBookmarkedPostIDs(postIDs: postIDs)
-
             likedPosts = Set(
                 fetchedPosts.compactMap { post in
                     guard let id = post.firestoreID,
                           likedIDs.contains(id) else {
                         return nil
                     }
-                    return post.id
-                }
-            )
 
-            savedPosts = Set(
-                fetchedPosts.compactMap { post in
-                    guard let id = post.firestoreID,
-                          bookmarkedIDs.contains(id) else {
-                        return nil
-                    }
                     return post.id
                 }
             )
@@ -354,6 +449,27 @@ struct HomeFeedView: View {
         isLoading = false
     }
 
+    // MARK: - Open Shared Post
+
+    @MainActor
+    private func openSharedPost(_ postId: String) async {
+        do {
+            let post = try await DatabaseService.shared.fetchPost(
+                postId: postId
+            )
+
+            sharedPostToOpen = post
+
+        } catch {
+            sharedPostOpenError =
+                "This post may have been deleted or is no longer available."
+
+            print(
+                "Error opening shared post: \(error.localizedDescription)"
+            )
+        }
+    }
+
     @MainActor
     private func loadStories() async {
         do {
@@ -361,7 +477,7 @@ struct HomeFeedView: View {
             storyError = nil
         } catch {
             storyError = "Couldn't load stories."
-            print("Error loading stories: \\(error.localizedDescription)")
+            print("Error loading stories: \(error.localizedDescription)")
         }
     }
 
@@ -439,7 +555,6 @@ struct HomeFeedView: View {
             )
 
             likedPosts.remove(post.id)
-            savedPosts.remove(post.id)
             likeCounts.removeValue(forKey: post.id)
 
             postToDelete = nil
@@ -463,6 +578,7 @@ struct HomeFeedView: View {
         let trimmedComment = comment.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
+
         guard !trimmedComment.isEmpty else { return nil }
 
         guard let firestoreID = post.firestoreID else {
@@ -479,7 +595,9 @@ struct HomeFeedView: View {
                 text: trimmedComment
             )
 
-            if let index = posts.firstIndex(where: { $0.id == post.id }) {
+            if let index = posts.firstIndex(where: {
+                $0.id == post.id
+            }) {
                 posts[index].comments.append(newComment)
             }
 
@@ -490,6 +608,42 @@ struct HomeFeedView: View {
             feedError = "Couldn't add your comment."
             print("Error adding comment: \(error.localizedDescription)")
             return nil
+        }
+    }
+
+    // MARK: - Delete Comment
+
+    @MainActor
+    private func deleteComment(
+        _ comment: FeedComment,
+        from post: FeedPost
+    ) async -> Bool {
+
+        guard let firestoreID = post.firestoreID,
+              let currentUserID,
+              comment.authorID == currentUserID else {
+            return false
+        }
+
+        do {
+            try await DatabaseService.shared.deleteComment(
+                postId: firestoreID,
+                commentId: comment.id
+            )
+
+            if let index = posts.firstIndex(where: {
+                $0.id == post.id
+            }) {
+                posts[index].comments.removeAll {
+                    $0.id == comment.id
+                }
+            }
+
+            return true
+
+        } catch {
+            print("Error deleting comment: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -535,39 +689,6 @@ struct HomeFeedView: View {
         }
     }
 
-    // MARK: - Bookmark
-
-    @MainActor
-    private func toggleBookmark(for post: FeedPost) {
-        guard let firestoreID = post.firestoreID else { return }
-
-        let wasSaved = savedPosts.contains(post.id)
-
-        if wasSaved {
-            savedPosts.remove(post.id)
-        } else {
-            savedPosts.insert(post.id)
-        }
-
-        Task {
-            do {
-                try await DatabaseService.shared.toggleBookmark(
-                    postId: firestoreID,
-                    isBookmarked: wasSaved
-                )
-            } catch {
-                if wasSaved {
-                    savedPosts.insert(post.id)
-                } else {
-                    savedPosts.remove(post.id)
-                }
-
-                feedError = "Couldn't save this post."
-                print(error.localizedDescription)
-            }
-        }
-    }
-
     // MARK: - Header
 
     private var header: some View {
@@ -601,10 +722,13 @@ struct HomeFeedView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundColor(PT.textSecondary)
 
-            TextField("Search players, games, posts...", text: $searchText)
-                .font(.system(size: 13))
-                .foregroundColor(PT.text)
-                .tint(mint)
+            TextField(
+                "Search players, games, posts...",
+                text: $searchText
+            )
+            .font(.system(size: 13))
+            .foregroundColor(PT.text)
+            .tint(mint)
 
             if !searchText.isEmpty {
                 Button {
@@ -676,7 +800,9 @@ struct HomeFeedView: View {
                         .frame(width: 19, height: 19)
                         .background(mint)
                         .clipShape(Circle())
-                        .overlay(Circle().stroke(background, lineWidth: 2))
+                        .overlay(
+                            Circle().stroke(background, lineWidth: 2)
+                        )
                 }
             }
             .buttonStyle(.plain)
@@ -808,6 +934,7 @@ struct HomeFeedView: View {
     private func watchTournamentCard() async {
         do {
             _ = try await AuthService.shared.signInIfNeeded()
+
             for try await events in ProfileAndTournamentService.shared.observeTournaments() {
                 featuredTournament = TournamentModel.featured(in: events)
                 tournamentsLoaded = true
@@ -831,15 +958,28 @@ struct HomeFeedView: View {
                     endPoint: .bottomTrailing
                 )
 
-                if let cover = CloudinaryService.imageURL(featuredTournament?.coverURL) {
-                    ProfilePhoto(url: cover.absoluteString) { Color.clear }
-                        .accessibilityHidden(true)
-                    LinearGradient(colors: [.black.opacity(0.78), .black.opacity(0.22)],
-                                   startPoint: .leading, endPoint: .trailing)
+                if let cover = CloudinaryService.imageURL(
+                    featuredTournament?.coverURL
+                ) {
+                    ProfilePhoto(url: cover.absoluteString) {
+                        Color.clear
+                    }
+                    .accessibilityHidden(true)
+
+                    LinearGradient(
+                        colors: [
+                            .black.opacity(0.78),
+                            .black.opacity(0.22)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
                 }
 
                 Circle()
-                    .fill(PT.theme.secondaryAccentColor.opacity(0.10))
+                    .fill(
+                        PT.theme.secondaryAccentColor.opacity(0.10)
+                    )
                     .frame(width: 180, height: 180)
                     .offset(x: 220, y: -40)
 
@@ -858,19 +998,36 @@ struct HomeFeedView: View {
                             Text("TOURNAMENTS")
                                 .font(.system(size: 9, weight: .bold))
                                 .tracking(1.3)
-                                .foregroundColor(PT.theme.secondaryAccentColor)
+                                .foregroundColor(
+                                    PT.theme.secondaryAccentColor
+                                )
                         }
 
-                        Text(featuredTournament?.title ?? "Browse tournaments")
-                            .font(.system(size: 23, weight: .bold))
-                            .foregroundColor(.white)
+                        Text(
+                            featuredTournament?.title
+                            ?? "Browse tournaments"
+                        )
+                        .font(.system(size: 23, weight: .bold))
+                        .foregroundColor(.white)
 
-                        Text(featuredTournament?.scheduleLabel ?? (tournamentsLoaded ? "See events and brackets" : "Explore upcoming events"))
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.75))
+                        Text(
+                            featuredTournament?.scheduleLabel
+                            ?? (
+                                tournamentsLoaded
+                                ? "See events and brackets"
+                                : "Explore upcoming events"
+                            )
+                        )
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.75))
 
                         HStack(spacing: 7) {
-                            Text(featuredTournament == nil ? "View tournaments" : "View event")
+                            Text(
+                                featuredTournament == nil
+                                ? "View tournaments"
+                                : "View event"
+                            )
+
                             Image(systemName: "arrow.right")
                         }
                         .font(.system(size: 11, weight: .bold))
@@ -933,9 +1090,13 @@ struct HomeFeedView: View {
                 .accessibilityLabel("Filter posts by game")
             }
 
-            HStack(spacing: 9) {
-                filterButton("For You")
-                filterButton("Following")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 9) {
+                    filterButton("For You")
+                    filterButton("Following")
+                    filterButton("Latest")
+                    filterButton("Most Liked")
+                }
             }
 
             if !selectedGames.isEmpty {
@@ -969,12 +1130,16 @@ struct HomeFeedView: View {
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(selectedFilter == title ? .white : PT.textSecondary)
+                .foregroundColor(
+                    selectedFilter == title ? .white : PT.textSecondary
+                )
                 .padding(.horizontal, 18)
                 .padding(.vertical, 9)
                 .background {
                     Capsule()
-                        .fill(selectedFilter == title ? purple : cardColor)
+                        .fill(
+                            selectedFilter == title ? purple : cardColor
+                        )
                 }
         }
         .buttonStyle(.plain)
@@ -985,7 +1150,10 @@ struct HomeFeedView: View {
     private func postCard(_ post: FeedPost) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                PublicPlayerProfileLink(playerID: post.authorId, name: post.author) {
+                PublicPlayerProfileLink(
+                    playerID: post.authorId,
+                    name: post.author
+                ) {
                     HStack(spacing: 10) {
                         Circle()
                             .fill(post.avatarColor.opacity(0.25))
@@ -1045,21 +1213,6 @@ struct HomeFeedView: View {
                             .contentShape(Rectangle())
                     }
                 }
-
-                Button {
-                    toggleBookmark(for: post)
-                } label: {
-                    Image(
-                        systemName: savedPosts.contains(post.id)
-                        ? "bookmark.fill"
-                        : "bookmark"
-                    )
-                    .font(.system(size: 17))
-                    .foregroundColor(
-                        savedPosts.contains(post.id) ? mint : .gray
-                    )
-                }
-                .buttonStyle(.plain)
             }
 
             Text(post.content)
@@ -1095,7 +1248,9 @@ struct HomeFeedView: View {
                     toggleLike(for: post)
                 } label: {
                     actionLabel(
-                        icon: likedPosts.contains(post.id) ? "heart.fill" : "heart",
+                        icon: likedPosts.contains(post.id)
+                            ? "heart.fill"
+                            : "heart",
                         title: "Like",
                         color: likedPosts.contains(post.id) ? .pink : .gray
                     )
@@ -1115,7 +1270,14 @@ struct HomeFeedView: View {
 
                 Spacer()
 
-                ShareLink(item: "\(post.content) — Shared on Spawne") {
+                Button {
+                    guard post.firestoreID != nil else {
+                        feedError = "This post cannot be shared."
+                        return
+                    }
+
+                    postToShare = post
+                } label: {
                     actionLabel(
                         icon: "paperplane",
                         title: "Share",
@@ -1279,6 +1441,254 @@ struct HomeFeedView: View {
     }
 }
 
+// MARK: - Share Post Sheet
+
+struct SharePostSheet: View {
+
+    let post: FeedPost
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var players: [ChatMember] = []
+    @State private var currentUserID: String?
+    @State private var searchText = ""
+    @State private var isLoading = true
+    @State private var sendingPlayerID: String?
+    @State private var errorMessage: String?
+
+    private var filteredPlayers: [ChatMember] {
+        let query = searchText.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !query.isEmpty else {
+            return players
+        }
+
+        return players.filter {
+            $0.name.localizedCaseInsensitiveContains(query) ||
+            $0.handle.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PT.bg.ignoresSafeArea()
+
+                VStack(spacing: 15) {
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Share with a player")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(PT.text)
+
+                        Text("Choose someone to send this post to.")
+                            .font(.system(size: 12))
+                            .foregroundColor(PT.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(PT.textSecondary)
+
+                        TextField("Search players...", text: $searchText)
+                            .foregroundColor(PT.text)
+                            .tint(PT.highlight)
+                    }
+                    .padding(13)
+                    .background(PT.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.system(size: 12))
+                            .foregroundColor(.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    if isLoading {
+                        Spacer()
+
+                        ProgressView("Loading players...")
+                            .tint(PT.highlight)
+
+                        Spacer()
+
+                    } else if filteredPlayers.isEmpty {
+                        Spacer()
+
+                        Text(
+                            searchText.isEmpty
+                            ? "No players available."
+                            : "No players found."
+                        )
+                        .font(.system(size: 13))
+                        .foregroundColor(PT.textSecondary)
+
+                        Spacer()
+
+                    } else {
+                        List {
+                            ForEach(filteredPlayers) { player in
+                                Button {
+                                    Task {
+                                        await sendPost(to: player)
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Circle()
+                                            .fill(
+                                                PT.accent.opacity(0.25)
+                                            )
+                                            .frame(width: 43, height: 43)
+                                            .overlay {
+                                                Text(
+                                                    String(
+                                                        player.name.prefix(1)
+                                                    ).uppercased()
+                                                )
+                                                .font(
+                                                    .system(
+                                                        size: 15,
+                                                        weight: .bold
+                                                    )
+                                                )
+                                                .foregroundColor(PT.text)
+                                            }
+
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(player.name)
+                                                .font(
+                                                    .system(
+                                                        size: 13,
+                                                        weight: .semibold
+                                                    )
+                                                )
+                                                .foregroundColor(PT.text)
+
+                                            if !player.handle.isEmpty {
+                                                Text("@\(player.handle)")
+                                                    .font(.system(size: 10))
+                                                    .foregroundColor(
+                                                        PT.textSecondary
+                                                    )
+                                            }
+                                        }
+
+                                        Spacer()
+
+                                        if sendingPlayerID == player.id {
+                                            ProgressView()
+                                                .tint(PT.highlight)
+                                        } else {
+                                            Image(systemName: "paperplane.fill")
+                                                .foregroundColor(PT.highlight)
+                                        }
+                                    }
+                                    .padding(.vertical, 5)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(sendingPlayerID != nil)
+                                .listRowBackground(PT.card)
+                            }
+                        }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+                .padding(18)
+            }
+            .navigationTitle("Share Post")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                    .foregroundColor(PT.highlight)
+                    .disabled(sendingPlayerID != nil)
+                }
+            }
+            .task {
+                await loadPlayers()
+            }
+        }
+    }
+
+    @MainActor
+    private func loadPlayers() async {
+        isLoading = true
+        errorMessage = nil
+
+        do {
+            let uid = try await AuthService.shared.signInIfNeeded()
+            currentUserID = uid
+
+            players = try await ChatService.shared.listPlayers(
+                excluding: uid
+            )
+
+        } catch {
+            errorMessage = "Couldn't load players. Please try again."
+
+            print(
+                "Error loading share players: \(error.localizedDescription)"
+            )
+        }
+
+        isLoading = false
+    }
+
+    @MainActor
+    private func sendPost(to player: ChatMember) async {
+        guard let postId = post.firestoreID,
+              let uid = currentUserID,
+              sendingPlayerID == nil else {
+            return
+        }
+
+        sendingPlayerID = player.id
+        errorMessage = nil
+
+        do {
+            let chat = try await ChatService.shared.startChat(
+                userId: uid,
+                players: [player],
+                groupName: nil
+            )
+
+            let preview = SharedPostPreview(
+                postId: postId,
+                authorName: post.author,
+                content: post.content,
+                game: post.game,
+                mediaURL: post.mediaURL,
+                mediaType: post.mediaType
+            )
+
+            try await ChatService.shared.sendSharedPost(
+                preview,
+                in: chat,
+                from: uid
+            )
+
+            dismiss()
+
+        } catch {
+            errorMessage = "Couldn't share this post. Please try again."
+
+            print(
+                "Error sharing post: \(error.localizedDescription)"
+            )
+        }
+
+        sendingPlayerID = nil
+    }
+}
+
 // MARK: - Game Filter Sheet
 
 struct GameFilterSheet: View {
@@ -1334,11 +1744,13 @@ struct GameFilterSheet: View {
 
                                         Image(
                                             systemName: selectedGames.contains(game)
-                                            ? "checkmark.circle.fill"
-                                            : "circle"
+                                                ? "checkmark.circle.fill"
+                                                : "circle"
                                         )
                                         .foregroundColor(
-                                            selectedGames.contains(game) ? mint : .gray
+                                            selectedGames.contains(game)
+                                                ? mint
+                                                : .gray
                                         )
                                     }
                                     .padding(.vertical, 5)
@@ -1546,6 +1958,7 @@ struct FeedPost: Identifiable {
 
     let mediaURL: String?
     let mediaType: String?
+    let createdAt: Date
 
     init(
         id: UUID = UUID(),
@@ -1564,7 +1977,8 @@ struct FeedPost: Identifiable {
         verified: Bool,
         isFollowing: Bool,
         mediaURL: String? = nil,
-        mediaType: String? = nil
+        mediaType: String? = nil,
+        createdAt: Date = .distantPast
     ) {
         self.id = id
         self.firestoreID = firestoreID
@@ -1583,6 +1997,7 @@ struct FeedPost: Identifiable {
         self.isFollowing = isFollowing
         self.mediaURL = mediaURL
         self.mediaType = mediaType
+        self.createdAt = createdAt
     }
 
     // MARK: - Sample Posts
@@ -1655,8 +2070,11 @@ struct FeedPost: Identifiable {
 // MARK: - Comments Sheet
 
 struct CommentsSheet: View {
+
     let post: FeedPost
+    let currentUserID: String
     let onAdd: (String) async -> FeedComment?
+    let onDelete: (FeedComment) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
 
@@ -1665,15 +2083,23 @@ struct CommentsSheet: View {
     @State private var isSending = false
     @State private var errorMessage: String?
 
+    @State private var commentToDelete: FeedComment?
+    @State private var showDeleteConfirmation = false
+    @State private var isDeleting = false
+
     private var background: Color { PT.bg }
     private var mint: Color { PT.highlight }
 
     init(
         post: FeedPost,
-        onAdd: @escaping (String) async -> FeedComment?
+        currentUserID: String,
+        onAdd: @escaping (String) async -> FeedComment?,
+        onDelete: @escaping (FeedComment) async -> Bool
     ) {
         self.post = post
+        self.currentUserID = currentUserID
         self.onAdd = onAdd
+        self.onDelete = onDelete
         _comments = State(initialValue: post.comments)
     }
 
@@ -1716,7 +2142,10 @@ struct CommentsSheet: View {
                                             }
 
                                         VStack(alignment: .leading, spacing: 5) {
-                                            PublicPlayerProfileLink(playerID: comment.authorID, name: comment.authorName) {
+                                            PublicPlayerProfileLink(
+                                                playerID: comment.authorID,
+                                                name: comment.authorName
+                                            ) {
                                                 Text(comment.authorName)
                                                     .font(.system(size: 12, weight: .bold))
                                                     .foregroundColor(mint)
@@ -1728,6 +2157,24 @@ struct CommentsSheet: View {
                                         }
 
                                         Spacer()
+
+                                        if !currentUserID.isEmpty,
+                                           comment.authorID == currentUserID {
+
+                                            Button {
+                                                commentToDelete = comment
+                                                showDeleteConfirmation = true
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.system(size: 13))
+                                                    .foregroundColor(.red)
+                                                    .padding(8)
+                                                    .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(isDeleting)
+                                            .accessibilityLabel("Delete comment")
+                                        }
                                     }
                                     .padding(12)
                                     .background(PT.text.opacity(0.04))
@@ -1790,6 +2237,23 @@ struct CommentsSheet: View {
                     .foregroundColor(mint)
                 }
             }
+            .alert(
+                "Delete Comment?",
+                isPresented: $showDeleteConfirmation
+            ) {
+                Button("Delete", role: .destructive) {
+                    Task {
+                        await confirmDelete()
+                    }
+                }
+                .disabled(isDeleting)
+
+                Button("Cancel", role: .cancel) {
+                    commentToDelete = nil
+                }
+            } message: {
+                Text("Are you sure you want to delete this comment?")
+            }
         }
     }
 
@@ -1814,6 +2278,31 @@ struct CommentsSheet: View {
         }
 
         isSending = false
+    }
+
+    @MainActor
+    private func confirmDelete() async {
+        guard let comment = commentToDelete,
+              comment.authorID == currentUserID,
+              !isDeleting else {
+            return
+        }
+
+        isDeleting = true
+        errorMessage = nil
+
+        let success = await onDelete(comment)
+
+        if success {
+            comments.removeAll {
+                $0.id == comment.id
+            }
+            commentToDelete = nil
+        } else {
+            errorMessage = "Couldn't delete your comment. Please try again."
+        }
+
+        isDeleting = false
     }
 }
 
