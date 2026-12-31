@@ -896,7 +896,7 @@ struct ChatRoomView: View {
 
                 // Shared post takes priority over normal message content.
                 if let sharedPost = message.sharedPost {
-                    sharedPostCard(sharedPost)
+                    sharedPostCard(sharedPost, comment: message.text)
 
                 } else if let type = message.mediaType,
                           let url = type.deliveryURL(message.mediaURL) {
@@ -980,110 +980,121 @@ struct ChatRoomView: View {
 
     // MARK: Shared Post Card
 
-    private func sharedPostCard(
-        _ post: SharedPostPreview
-    ) -> some View {
+        private func sharedPostCard(
+            _ post: SharedPostPreview,
+            comment: String
+        ) -> some View {
 
-        Button {
-            onOpenSharedPost(post.postId)
-        } label: {
+            Button {
+                onOpenSharedPost(post.postId)
+            } label: {
 
-            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
 
-                HStack(spacing: 8) {
-                    Image(systemName: "arrowshape.turn.up.right.fill")
-                        .foregroundStyle(PT.highlight)
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrowshape.turn.up.right.fill")
+                            .foregroundStyle(PT.highlight)
 
-                    Text("Shared a post")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(PT.highlight)
-                }
-
-                if let mediaURL = post.mediaURL,
-                   post.mediaType == "image",
-                   let url = URL(string: mediaURL),
-                   url.scheme == "https" {
-
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Rectangle()
-                                .fill(ChatPalette.field)
-                                .overlay {
-                                    Image(systemName: "photo")
-                                        .foregroundStyle(ChatPalette.muted)
-                                }
-                        }
-                    }
-                    .frame(width: 230, height: 145)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-
-                } else if post.mediaType == "video" {
-                    ZStack {
-                        Rectangle()
-                            .fill(ChatPalette.field)
-                            .frame(width: 230, height: 100)
-
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 38))
-                            .foregroundStyle(.white)
-
-                        Text("Video")
+                        Text("Shared a post")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .offset(y: 35)
+                            .foregroundStyle(PT.highlight)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(post.authorName)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(PT.text)
-
-                    Text(post.game)
-                        .font(.caption)
-                        .foregroundStyle(PT.highlight)
-
-                    if !post.content.isEmpty {
-                        Text(post.content)
+                    // Optional sender comment
+                    if !comment.isEmpty && comment != "Shared a post" {
+                        Text(comment)
                             .font(.subheadline)
                             .foregroundStyle(PT.text)
-                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(ChatPalette.field)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
-                    HStack {
-                        Spacer()
+                    if let mediaURL = post.mediaURL,
+                       post.mediaType == "image",
+                       let url = URL(string: mediaURL),
+                       url.scheme == "https" {
 
-                        Text("View original post")
-                            .font(.caption.weight(.semibold))
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Rectangle()
+                                    .fill(ChatPalette.field)
+                                    .overlay {
+                                        Image(systemName: "photo")
+                                            .foregroundStyle(ChatPalette.muted)
+                                    }
+                            }
+                        }
+                        .frame(width: 230, height: 145)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    } else if post.mediaType == "video" {
+                        ZStack {
+                            Rectangle()
+                                .fill(ChatPalette.field)
+                                .frame(width: 230, height: 100)
+
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 38))
+                                .foregroundStyle(.white)
+
+                            Text("Video")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .offset(y: 35)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(post.authorName)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(PT.text)
+
+                        Text(post.game)
+                            .font(.caption)
                             .foregroundStyle(PT.highlight)
 
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(PT.highlight)
+                        if !post.content.isEmpty {
+                            Text(post.content)
+                                .font(.subheadline)
+                                .foregroundStyle(PT.text)
+                                .lineLimit(3)
+                        }
+
+                        HStack {
+                            Spacer()
+
+                            Text("View original post")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PT.highlight)
+
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PT.highlight)
+                        }
                     }
                 }
+                .padding(12)
+                .frame(width: 254, alignment: .leading)
+                .background(ChatPalette.card)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .stroke(ChatPalette.border, lineWidth: 1)
+                }
             }
-            .padding(12)
-            .frame(width: 254, alignment: .leading)
-            .background(ChatPalette.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(ChatPalette.border, lineWidth: 1)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                "Open shared post by \(post.authorName)"
+            )
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(
-            "Open shared post by \(post.authorName)"
-        )
-    }
-
     // MARK: Input
 
     private var inputBar: some View {
